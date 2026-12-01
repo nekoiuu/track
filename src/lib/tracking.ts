@@ -61,17 +61,19 @@ export const returningBack: Prisma.ManifestParcelWhereInput = {
 export const awaitingReturn: Prisma.ManifestParcelWhereInput = { OR: [cancelledAfterPickup, returningBack] };
 
 /**
- * แยกงานรอคืน 3 แบบ
+ * แยกงานรอคืน 4 แบบ
  * - back    ตีกลับ — ส่งไม่สำเร็จ Flash ส่งของกลับ
  * - stayed  ยกเลิก · ไม่ได้ไปกับรถ — Flash ไม่เคยสแกนรับ (ไม่พบใน Flash / Flash ยกเลิกงานรับ) ของอยู่ที่ร้าน
  * - went    ยกเลิก · ไปกับรถ — Flash สแกนรับไปแล้ว (ยกเลิกกลางทาง ยังไม่ได้คืน)
- *           ขนส่งอื่น (SPX …) ถาม Flash ไม่ได้ ไม่รู้ว่าไปหรือยัง → นับเป็นไปกับรถ (ต้องตาม)
+ * - other   ยกเลิก · ขนส่งอื่น — ไม่ใช่ Flash (SPX ส่งด่วน / ส่งทันที / J&T …) ที่สแกนปนมาในใบนำจ่าย
+ *           ไม่ได้ไปกับรถ Flash และไม่ได้อยู่ในกรง → ตามกับขนส่งนั้นเอง (เดิมนับเป็น "ไปกับรถ" ทำให้ไปหาผิดที่)
  */
-export type ReturnKind = "back" | "stayed" | "went";
+export type ReturnKind = "back" | "stayed" | "went" | "other";
 export const RETURN_KINDS: { key: ReturnKind; label: string }[] = [
   { key: "back", label: "ตีกลับ" },
   { key: "stayed", label: "ยกเลิก · ไม่ได้ไปกับรถ" },
   { key: "went", label: "ยกเลิก · ไปกับรถ" },
+  { key: "other", label: "ยกเลิก · ขนส่งอื่น" },
 ];
 export const RETURN_KIND_LABEL = Object.fromEntries(RETURN_KINDS.map((k) => [k.key, k.label])) as Record<ReturnKind, string>;
 
@@ -87,7 +89,10 @@ export function returnKind(p: {
   shippingMethod?: string | null;
 }): ReturnKind | null {
   const isCancelled = p.status === "CANCELLED_AFTER" || p.flashState === 9 || BS_CANCELLED_STATES.includes(p.bsState ?? "");
-  if (isCancelled) return isFlashParcel(p) && (p.flashState === 9 || (p.flashState == null && p.flashNotFound)) ? "stayed" : "went";
+  if (isCancelled) {
+    if (!isFlashParcel(p)) return "other";
+    return p.flashState === 9 || (p.flashState == null && p.flashNotFound) ? "stayed" : "went";
+  }
   if (p.status === "RETURNING" || p.status === "RETURNED" || p.flashState === 7) return "back";
   return null;
 }

@@ -121,15 +121,17 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
   const sheetTab = dailyTabName(pickup.arrivedAt);
   const allParcels = pickup.manifests.flatMap((pm) => pm.manifest?.parcels ?? []);
   // ออเดอร์ที่ยกเลิกในแต่ละกรง — ให้เจ้าหน้าที่หยิบออกก่อนขึ้นรถ (หน้างานเช็ค BigSeller ให้เองทุก 60 วิ)
+  // ขนส่งอื่น (SPX ส่งด่วน / ส่งทันที / J&T …) ที่สแกนปนมาในใบ ไม่ได้อยู่ในกรง → ไม่แสดงในกล่องแดงของกรง
   const isCancelled = (p: { bsState: string | null }) => p.bsState != null && BS_CANCELLED_STATES.includes(p.bsState);
   const cancelledByCage = new Map<string, { trackingNo: string; orderNo: string | null }[]>();
   for (const pm of pickup.manifests) {
     if (!pm.cageId) continue;
     const list = cancelledByCage.get(pm.cageId) ?? [];
-    for (const p of pm.manifest?.parcels ?? []) if (isCancelled(p)) list.push({ trackingNo: p.trackingNo, orderNo: p.orderNo });
+    for (const p of pm.manifest?.parcels ?? []) if (isCancelled(p) && isFlashParcel(p)) list.push({ trackingNo: p.trackingNo, orderNo: p.orderNo });
     cancelledByCage.set(pm.cageId, list);
   }
-  const cancelledCount = allParcels.filter(isCancelled).length;
+  // เฉพาะ Flash (ของที่อยู่ในกรงจริง) — ขนส่งอื่นที่สแกนปนมา (SPX ส่งด่วน ฯลฯ) ไม่ได้อยู่ในกรง ดูที่หน้ายกเลิกแบบ "ขนส่งอื่น"
+  const cancelledCount = allParcels.filter((p) => isCancelled(p) && isFlashParcel(p)).length;
   // ใบนี้เป็นของอะไร (สรุปใน DB ส่งกลับแค่ยอดต่อสินค้า) · ชิ้นที่ได้รายการสินค้าแล้ว = ฐานให้หน้าเว็บรู้ว่าสินค้ามาถึงแล้ว
   const goods = await goodsSummaryByManifest(pickup.manifests.flatMap((pm) => (pm.manifestId ? [pm.manifestId] : [])));
   const goodsCount = allParcels.filter((p) => p.itemsSyncedAt).length;

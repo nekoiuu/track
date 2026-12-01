@@ -619,7 +619,14 @@ export async function pollPickupCancels(pickupId: string): Promise<{ cancelled: 
   const res = pickup?.status === "DOING" ? await watchDoingCancels().catch((e) => ({ ran: false, found: 0, error: String(e?.message ?? e) })) : null;
   const inPickup = { manifest: { pickups: { some: { pickupId } } } };
   const [cancelled, goods] = await Promise.all([
-    db.manifestParcel.count({ where: { bsState: { in: BS_CANCELLED_STATES }, ...inPickup } }),
+    // เฉพาะ Flash — ตรงกับกล่องแดงในกรง (ขนส่งอื่นที่สแกนปนมาไม่ได้อยู่ในกรง)
+    db.manifestParcel.count({
+      where: {
+        bsState: { in: BS_CANCELLED_STATES },
+        ...inPickup,
+        OR: [{ shippingMethod: null }, { shippingMethod: "" }, { shippingMethod: { contains: "flash", mode: "insensitive" } }],
+      },
+    }),
     db.manifestParcel.count({ where: { itemsSyncedAt: { not: null }, ...inPickup } }),
   ]);
   return { cancelled, goods, ...(res?.error ? { error: res.error } : {}) };

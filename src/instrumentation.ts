@@ -16,6 +16,7 @@ export async function register() {
   startDailyReportTimer();
   startTrackingTickTimer();
   startCancelHuntTimer();
+  startNightlyCheckTimer();
 
   const { keepAlive, KEEPALIVE_MINUTES } = await import("./lib/bigseller-session");
   if (!KEEPALIVE_MINUTES) return;
@@ -112,5 +113,33 @@ function startDailyReportTimer() {
     }
   };
   setTimeout(tick, 60_000).unref();
+  setInterval(tick, 5 * 60_000).unref();
+}
+
+/**
+ * เช็คสถานะงานเมื่อวานอัตโนมัติ (ค่าเริ่มต้นตี 3 · NIGHTLY_CHECK_AT=off = ปิด) → src/lib/nightly-check.ts
+ * ถามทุก 5 นาที — ยังไม่ถึงเวลา / วันนั้นเสร็จแล้ว ตัว API ตอบกลับทันทีไม่ทำอะไร · ยังไม่เสร็จ = ทำต่ออีกไม่เกิน ~4 นาที
+ * deploy บน Vercel (ไม่มี PORT ค้างไว้) ใช้ .github/workflows/nightly-check.yml แทน
+ */
+function startNightlyCheckTimer() {
+  if (["off", "0"].includes(process.env.NIGHTLY_CHECK_AT?.trim().toLowerCase() ?? "")) return;
+  const g = globalThis as unknown as { __shippedInternalKey?: string; __shippedNightlyBusy?: boolean };
+  g.__shippedInternalKey ??= crypto.randomUUID();
+
+  const tick = async () => {
+    const port = process.env.PORT;
+    if (!port || g.__shippedNightlyBusy) return;
+    g.__shippedNightlyBusy = true;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/track/nightly`, { headers: { "x-internal-key": g.__shippedInternalKey! } });
+      const r = (await res.json()) as { ran?: boolean; done?: boolean; date?: string; message?: string };
+      if (r.ran) console.log(`[nightly] งานวันที่ ${r.date}: ${r.done ? "เสร็จ — " : ""}${r.message}`);
+    } catch (e) {
+      console.warn("[nightly] เรียกเช็คงานเมื่อวานไม่สำเร็จ:", (e as Error).message);
+    } finally {
+      g.__shippedNightlyBusy = false;
+    }
+  };
+  setTimeout(tick, 120_000).unref();
   setInterval(tick, 5 * 60_000).unref();
 }

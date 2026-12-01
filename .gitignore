@@ -44,3 +44,7 @@ next-env.d.ts
 
 # prisma
 !.env.example
+
+# ไฟล์ที่ AI ตัวอื่นส่งออกมา (มีตัวจริงในโปรเจกต์แล้ว) · ไฟล์ชั่วคราว
+/Claude outputs/
+*.tmp

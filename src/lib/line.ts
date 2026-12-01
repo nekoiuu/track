@@ -22,6 +22,7 @@ export const LINE_EVENTS = {
   close: "ปิดงานรถเข้ารับ — สรุปรอบรถ",
   cancelled: "พบพัสดุยกเลิกหลังขึ้นรถ",
   cookie: "cookie BigSeller ใช้ไม่ได้",
+  nightly: "เช็คสถานะงานเมื่อวานอัตโนมัติ (ตี 3) เสร็จ",
 } as const;
 export type LineEvent = keyof typeof LINE_EVENTS;
 

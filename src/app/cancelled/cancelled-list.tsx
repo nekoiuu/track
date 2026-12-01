@@ -83,11 +83,12 @@ const returnedParcels = (where: Prisma.ManifestParcelWhereInput) =>
   });
 type ReturnedParcel = Awaited<ReturnType<typeof returnedParcels>>[number];
 
-/** ป้ายแบบ — ตีกลับ (เหลือง) · ยกเลิกไม่ได้ไปกับรถ (เทา: ของอยู่ร้าน) · ยกเลิกไปกับรถ (แดง: ต้องตาม) */
+/** ป้ายแบบ — ตีกลับ (เหลือง) · ยกเลิกไม่ได้ไปกับรถ (เทา: ของอยู่ร้าน) · ยกเลิกไปกับรถ (แดง: ต้องตาม) · ขนส่งอื่น (ฟ้า: ไม่ได้อยู่ในกรง/รถ Flash) */
 const KIND_PILL: Record<ReturnKind, string> = {
   back: "bg-warning-soft text-warning-deep",
   stayed: "bg-canvas-soft-2 text-body ring-1 ring-inset ring-hairline",
   went: "bg-error-soft text-error-deep",
+  other: "bg-brand-soft text-brand-deep",
 };
 function KindPill({ kind }: { kind: ReturnKind | null }) {
   if (!kind) return null;
@@ -127,7 +128,7 @@ function KindChips({ show, kind, counts, total }: { show: "pending" | "returned"
 /** นับแต่ละแบบ + กรองตามแบบที่เลือก */
 function byKind<T extends { status: string; flashState: number | null; flashNotFound: boolean; bsState: string | null; shippingMethod: string | null }>(rows: T[], kind?: ReturnKind) {
   const withKind = rows.map((p) => ({ p, kind: returnKind(p) }));
-  const counts: Record<ReturnKind, number> = { back: 0, stayed: 0, went: 0 };
+  const counts: Record<ReturnKind, number> = { back: 0, stayed: 0, went: 0, other: 0 };
   for (const r of withKind) if (r.kind) counts[r.kind]++;
   return { counts, rows: kind ? withKind.filter((r) => r.kind === kind) : withKind };
 }
