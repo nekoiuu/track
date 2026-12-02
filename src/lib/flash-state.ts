@@ -34,6 +34,16 @@ export const FLASH_PILL: Record<FlashTone, string> = {
 /** ขนส่ง Flash (หรือยังไม่รู้ขนส่ง — ลองถามได้ Flash ตอบไม่พบเฉย ๆ) */
 export const isFlashParcel = (p: { shippingMethod?: string | null }) => !p.shippingMethod || /flash/i.test(p.shippingMethod);
 
+/**
+ * BigSeller บอกว่า "จัดส่งแล้ว" = ขนส่งรับไปแล้ว — ใช้ยืนยันแทน Flash ได้ตอน Flash บล็อก (ถามบ่อยเกินไป)
+ * เช็คจากข้อมูลจริง (2 ธ.ค. 2026): จัดส่งแล้ว 11,455 ชิ้น มีสถานะใน Flash ครบทุกชิ้น
+ * ข้อจำกัด: BigSeller อัปเดตช้ากว่า Flash — ชิ้นที่ Flash รับแล้วส่วนใหญ่ยังเป็น "รอรับสินค้า" ใน BigSeller ช่วงแรก
+ */
+export const bsShipped = (p: { bsState?: string | null }) => p.bsState === "shipped" || p.bsState === "completed";
+
+/** รถรับไปแล้ว — Flash มีสถานะ หรือ BigSeller บอกจัดส่งแล้ว */
+export const pickedUp = (p: { flashState?: number | null; bsState?: string | null }) => p.flashState != null || bsShipped(p);
+
 /** ชื่อกลุ่มสีแบบสั้น (ชิปสรุปจำนวน) */
 export const TONE_LABEL: Record<FlashTone, string> = {
   done: "เซ็นรับ",

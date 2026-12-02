@@ -35,7 +35,7 @@ import { dailyTabName } from "@/lib/sheets-columns";
 import { CollapseAllButton } from "@/components/fold";
 import { ParcelEditButton } from "@/components/parcel-edit";
 import { BS_ROW, countByShipping, countByStatus, searchKey, shipKey, statusKey, bsTone, takenOf } from "@/lib/shipping";
-import { FLASH_PILL, flashLabel, flashTone, isFlashParcel } from "@/lib/flash-state";
+import { FLASH_PILL, flashLabel, flashTone, isFlashParcel, pickedUp } from "@/lib/flash-state";
 import { BS_CANCELLED_STATES } from "@/lib/tracking";
 import { goodsSummaryByManifest } from "@/lib/goods";
 import { plateVT } from "@/components/pickup-cards";
@@ -158,6 +158,7 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
   // ชิ้น Flash ที่ยังไม่เคยเช็คเลย — ปุ่มเช็คเฉพาะกลุ่มนี้ เร็วกว่าเช็คทั้งคัน
   const unchecked = allParcels.filter((p) => !p.flashFetchedAt && isFlashParcel(p)).length;
   // สรุป Flash ทีละกรง (โชว์ที่การ์ดกรง) — เช็คแล้ว Flash ยังไม่รับ (ไม่พบ / ยังไม่มีสถานะ) = ขาด ต้องหาในกรงนั้น
+  // BigSeller "จัดส่งแล้ว" นับว่ารับแล้วด้วย (ตอน Flash บล็อก ถามไม่ได้ ก็ยังยืนยันได้จาก BigSeller)
   const flashByCage = new Map(
     pickup.cages.flatMap(({ cage }) => {
       const flash = pickup.manifests
@@ -170,9 +171,9 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
           cage.id,
           {
             total: flash.length,
-            unchecked: flash.filter((p) => !p.flashFetchedAt).length,
-            received: flash.filter((p) => p.flashState != null).length,
-            missing: flash.filter((p) => p.flashFetchedAt && p.flashState == null).map((p) => p.trackingNo),
+            unchecked: flash.filter((p) => !p.flashFetchedAt && !pickedUp(p)).length,
+            received: flash.filter(pickedUp).length,
+            missing: flash.filter((p) => p.flashFetchedAt && !pickedUp(p)).map((p) => p.trackingNo),
           },
         ] as const,
       ];

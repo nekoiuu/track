@@ -183,10 +183,44 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
   const user = await requirePickupAccess(pickupId);
   const pms = await db.pickupManifest.findMany({ where: { pickupId, cageId, manifestId: { not: null } }, select: { manifestId: true } });
   if (!pms.length) return { ok: true, message: "กรงนี้ยังไม่มีใบนำจ่าย" };
-  const r = await refreshStatuses([...new Set(pms.map((pm) => pm.manifestId!))], !uncheckedOnly, uncheckedOnly);
-  audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · ${r.message}`);
+  const manifestIds = [...new Set(pms.map((pm) => pm.manifestId!))];
+
+  // ถามเฉพาะชิ้นที่ยังไม่รู้ว่ารถรับแล้ว — ชิ้นที่ Flash มีสถานะ / BigSeller จัดส่งแล้ว ไม่ต้องถามซ้ำ
+  // (เดิมถามทั้งกรง 500+ ชิ้น เกินที่หน้าเว็บ Flash ยอม ~500/นาที → "ดำเนินการบ่อยเกินไป" ทุกครั้ง)
+  const notYet: Prisma.ManifestParcelWhereInput = {
+    manifestId: { in: manifestIds },
+    flashState: null,
+    OR: [{ shippingMethod: null }, { shippingMethod: "" }, { shippingMethod: { contains: "flash", mode: "insensitive" } }],
+    AND: [
+      { OR: [{ bsState: null }, { bsState: { notIn: ["shipped", "completed", "canceled", "cancelled", "cancel"] } }] },
+      uncheckedOnly ? { flashFetchedAt: null } : {},
+    ],
+  };
+  const ask = await db.manifestParcel.findMany({ where: notYet, select: { id: true } });
+  if (!ask.length) {
+    revalidatePath("/", "layout");
+    return { ok: true, message: "รถรับครบทุกชิ้นแล้ว — ไม่ต้องถาม Flash" };
+  }
+
+  const flash = await refreshFlashStatuses({ parcelIds: ask.map((p) => p.id) }, { force: true });
+  syncSheets(flash);
+  let message = `ถาม Flash ${ask.length} ชิ้นที่ยังไม่ยืนยัน · ${flash.message}`;
+  let ok = flash.ok;
+
+  // Flash ยังไม่ยืนยัน (ถามไม่สำเร็จ / ยังไม่รับ) → ถาม BigSeller: "จัดส่งแล้ว" = รับไปแล้ว (ยิงแค่ ~1 request ต่อ 300 ออเดอร์)
+  const left = await db.manifestParcel.count({ where: { id: { in: ask.map((p) => p.id) }, flashState: null } });
+  if (left) {
+    const bs = await syncManifestStatuses(manifestIds, { notify: true });
+    const confirmed = left - (await db.manifestParcel.count({ where: { id: { in: ask.map((p) => p.id) }, flashState: null, OR: [{ bsState: null }, { bsState: { notIn: ["shipped", "completed"] } }] } }));
+    message += bs.ok
+      ? ` · BigSeller ยืนยันจัดส่งแล้วอีก ${confirmed} ชิ้น`
+      : ` · ถาม BigSeller ไม่ได้: ${bs.message.split("\n")[0]}`;
+    if (bs.ok && confirmed === left) ok = true; // ที่ Flash ตอบไม่ได้ BigSeller ยืนยันครบ
+  }
+
+  audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · ${message}`);
   revalidatePath("/", "layout");
-  return r;
+  return { ok, message };
 }
 
 /** ปุ่ม "เช็ค Flash หน้านี้" ในหน้าติดตามสถานะ — เฉพาะชิ้นที่แสดงอยู่ (ไม่เกิน 1 หน้า) */
