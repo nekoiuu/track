@@ -20,7 +20,7 @@ import { fmtWeight, normalizeCode } from "@/lib/format";
 import { totalWeight } from "@/lib/products";
 import { createManualManifest, expandManifestCode, isFullManifestNo, linkPendingPickupManifests, orphanManifestWhere } from "@/lib/manifests";
 import { fetchManifestTrackings, fetchParcelOrderLog, syncManifestStatuses, syncManifests } from "@/lib/bigseller";
-import { refreshFlashStatuses } from "@/lib/flash";
+import { flashWebCooldown, refreshFlashStatuses } from "@/lib/flash";
 import type { FlashTone } from "@/lib/flash-state";
 import { FLASH_ROUND, bigSellerRound, pickupFlashRound, roundWaitMs, type FlashRoundState } from "@/lib/pickup-rounds";
 import { TRACK_COUNTS_TAG, TRACK_TABS, shippedSets, tabWhere, type TrackTab } from "@/lib/tracking";
@@ -202,20 +202,33 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
     return { ok: true, message: "รถรับครบทุกชิ้นแล้ว — ไม่ต้องถาม Flash" };
   }
 
-  const flash = await refreshFlashStatuses({ parcelIds: ask.map((p) => p.id) }, { force: true });
-  syncSheets(flash);
-  let message = `ถาม Flash ${ask.length} ชิ้นที่ยังไม่ยืนยัน · ${flash.message}`;
-  let ok = flash.ok;
+  // 1) ถาม BigSeller ก่อน: "จัดส่งแล้ว" = รถรับไปแล้ว — ~1 request ต่อ 300 ออเดอร์ ไม่ใช้โควตาหน้าเว็บ Flash
+  const bs = await syncManifestStatuses(manifestIds, { notify: true });
+  const left = await db.manifestParcel.findMany({ where: { ...notYet, id: { in: ask.map((p) => p.id) } }, select: { id: true } });
+  let message = bs.ok
+    ? `ยังไม่ยืนยัน ${ask.length} ชิ้น · BigSeller ยืนยันจัดส่งแล้ว ${ask.length - left.length} ชิ้น`
+    : `ยังไม่ยืนยัน ${ask.length} ชิ้น · ถาม BigSeller ไม่ได้: ${bs.message.split("\n")[0]}`;
+  let ok = left.length === 0;
 
-  // Flash ยังไม่ยืนยัน (ถามไม่สำเร็จ / ยังไม่รับ) → ถาม BigSeller: "จัดส่งแล้ว" = รับไปแล้ว (ยิงแค่ ~1 request ต่อ 300 ออเดอร์)
-  const left = await db.manifestParcel.count({ where: { id: { in: ask.map((p) => p.id) }, flashState: null } });
-  if (left) {
-    const bs = await syncManifestStatuses(manifestIds, { notify: true });
-    const confirmed = left - (await db.manifestParcel.count({ where: { id: { in: ask.map((p) => p.id) }, flashState: null, OR: [{ bsState: null }, { bsState: { notIn: ["shipped", "completed"] } }] } }));
-    message += bs.ok
-      ? ` · BigSeller ยืนยันจัดส่งแล้วอีก ${confirmed} ชิ้น`
-      : ` · ถาม BigSeller ไม่ได้: ${bs.message.split("\n")[0]}`;
-    if (bs.ok && confirmed === left) ok = true; // ที่ Flash ตอบไม่ได้ BigSeller ยืนยันครบ
+  // 2) ที่เหลือ (BigSeller ยังเป็น "รอรับสินค้า" — อัปเดตช้ากว่า Flash) ค่อยถาม Flash เฉพาะชิ้นพวกนี้
+  //    Flash พักอยู่ / โดนบล็อก / ต่อไม่ติด = ไม่ถือว่าพัง ใช้ผล BigSeller ไปก่อน (ไม่ยิง Flash ซ้ำให้โดนนานขึ้น)
+  const paused = flashWebCooldown();
+  if (left.length && paused) {
+    message += ` · Flash พักอยู่ถึง ${paused.until.toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" })} — ใช้ผล BigSeller · ยังรอยืนยัน ${left.length} ชิ้น`;
+    ok = bs.ok;
+  } else if (left.length) {
+    const flash = await refreshFlashStatuses({ parcelIds: left.map((p) => p.id) }, { force: true });
+    syncSheets(flash);
+    if (flash.ok) {
+      message += ` · ถาม Flash ${left.length} ชิ้นที่เหลือ · ${flash.message}`;
+    } else {
+      const still = await db.manifestParcel.count({ where: { ...notYet, id: { in: left.map((p) => p.id) } } });
+      message += ` · Flash ไม่ตอบ (บล็อก/ต่อไม่ติด) — ใช้ผล BigSeller${still ? ` · ยังรอยืนยัน ${still} ชิ้น` : ""}`;
+      console.warn(`[cage-flash] Flash ไม่ตอบ: ${flash.message}`);
+    }
+    ok = flash.ok || bs.ok;
+  } else {
+    message += " — ไม่ต้องถาม Flash";
   }
 
   audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · ${message}`);

@@ -110,6 +110,31 @@ function normalize(item: RawItem, fallbackNo: string): FlashResult {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** "fetch failed" = ต่อไม่ติด/โดนตัดสาย (ไม่ใช่ Flash ตอบ error) — เหตุจริงอยู่ใน cause */
+const isNetworkError = (e: unknown) => e instanceof TypeError && /fetch failed/i.test(e.message);
+
+/** ข้อความ error ที่บอกเหตุจริง เช่น "fetch failed (ECONNRESET)" */
+function errText(e: unknown) {
+  if (!(e instanceof Error)) return String(e);
+  const c = e.cause as { code?: string; message?: string } | undefined;
+  const why = c?.code ?? c?.message;
+  return why ? `${e.message} (${why})` : e.message;
+}
+
+/**
+ * ถาม Flash 1 ชุด — ต่อไม่ติด/โดนตัดสาย (เน็ตสะดุด, Flash ตัด connection) ลองใหม่อีก 1 ครั้งหลังพักสั้น ๆ
+ * โดนจำกัด / Flash ตอบ error ไม่ลองซ้ำ (ยิงซ้ำยิ่งโดนนาน)
+ */
+async function trackBatchRetry(nos: string[]): Promise<FlashResult[]> {
+  try {
+    return await trackBatch(nos);
+  } catch (e) {
+    if (!isNetworkError(e)) throw e;
+    await sleep(1500 + Math.random() * 1000);
+    return trackBatch(nos);
+  }
+}
+
 /** ถาม Flash 1 request (ไม่เกิน batch เลข) */
 async function trackBatch(nos: string[]): Promise<FlashResult[]> {
   const cfg = flashConfig();
@@ -185,15 +210,17 @@ async function trackFlashWeb(nos: string[]) {
   // ยิงพร้อมกันทีละ FLASH_PARALLEL ชุด แล้วพัก — เร็วขึ้นแต่ไม่ถล่มเว็บ Flash
   for (let i = 0; i < chunks.length; i += cfg.parallel) {
     const group = chunks.slice(i, i + cfg.parallel);
-    const res = await Promise.allSettled(group.map((c) => trackBatch(c)));
+    const res = await Promise.allSettled(group.map((c) => trackBatchRetry(c)));
     let blocked: string | null = null;
     res.forEach((r, j) => {
       if (r.status === "fulfilled") results.push(...r.value);
       else {
         if (r.reason instanceof FlashBlockedError) blocked = r.reason.message;
-        errors.push(`${group[j][0]}… ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+        errors.push(`${group[j][0]}… ${errText(r.reason)}`);
       }
     });
+    // ทุกชุดในกลุ่มต่อไม่ติดแม้ลองซ้ำแล้ว = Flash ตัดสายเรา (มักตามหลังโดนจำกัด) → หยุดเหมือนโดนบล็อก ไม่ยิงต่อ
+    if (!blocked && res.every((r) => r.status === "rejected" && isNetworkError(r.reason))) blocked = "ต่อเว็บ Flash ไม่ติด";
     if (blocked) {
       // โดนจำกัดแล้ว — หยุดชุดที่เหลือทันที รอบหน้าค่อยต่อ (ชิ้นที่ยังไม่ได้ถามไม่ถูกแตะ)
       startCooldown(blocked);
