@@ -20,7 +20,7 @@ import { fmtWeight, normalizeCode } from "@/lib/format";
 import { totalWeight } from "@/lib/products";
 import { createManualManifest, expandManifestCode, isFullManifestNo, linkPendingPickupManifests, orphanManifestWhere } from "@/lib/manifests";
 import { fetchManifestTrackings, fetchParcelOrderLog, syncManifestStatuses, syncManifests } from "@/lib/bigseller";
-import { flashWebCooldown, refreshFlashStatuses } from "@/lib/flash";
+import { refreshFlashStatuses } from "@/lib/flash";
 import type { FlashTone } from "@/lib/flash-state";
 import { FLASH_ROUND, bigSellerRound, pickupFlashRound, roundWaitMs, type FlashRoundState } from "@/lib/pickup-rounds";
 import { TRACK_COUNTS_TAG, TRACK_TABS, shippedSets, tabWhere, type TrackTab } from "@/lib/tracking";
@@ -175,9 +175,12 @@ export async function runPickupStatusSync(pickupId: string): Promise<SyncState> 
   return r;
 }
 
+/** ปุ่มเช็คกรงรอ BigSeller นานสุดเท่านี้ — เกินแล้วตอบเจ้าหน้าที่ก่อน ดึงต่อเบื้องหลัง */
+const CAGE_CHECK_MAX_MS = 15_000;
+
 /**
  * ปุ่มเช็ค Flash ทีละกรงในหน้ารอบรถ — เฉพาะใบที่คันนี้ยิงลงกรงนั้น (cageId null = ใบที่ไม่ได้ลงกรง)
- * เจ้าหน้าที่ดูได้ว่ากรงไหนยังมีชิ้นที่ Flash ยังไม่รับ (ขาด)
+ * เจ้าหน้าที่ดูได้ว่ากรงไหนยังมีชิ้นที่ยังไม่รับ
  */
 export async function runCageFlash(pickupId: string, cageId: string | null, uncheckedOnly = false): Promise<SyncState> {
   const user = await requirePickupAccess(pickupId);
@@ -185,53 +188,41 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
   if (!pms.length) return { ok: true, message: "กรงนี้ยังไม่มีใบนำจ่าย" };
   const manifestIds = [...new Set(pms.map((pm) => pm.manifestId!))];
 
-  // ถามเฉพาะชิ้นที่ยังไม่รู้ว่ารถรับแล้ว — ชิ้นที่ Flash มีสถานะ / BigSeller จัดส่งแล้ว ไม่ต้องถามซ้ำ
-  // (เดิมถามทั้งกรง 500+ ชิ้น เกินที่หน้าเว็บ Flash ยอม ~500/นาที → "ดำเนินการบ่อยเกินไป" ทุกครั้ง)
-  const notYet: Prisma.ManifestParcelWhereInput = {
+  // เช็คจาก BigSeller อย่างเดียว ("จัดส่งแล้ว" = รถรับไปแล้ว) — ไม่ยิงหน้าเว็บ Flash จากปุ่มนี้
+  // (Flash จำกัดจำนวนครั้ง กดแล้วหมุนนาน/โดนบล็อก · สถานะ Flash ยังอัปเดตจากงานเบื้องหลังตามปกติ)
+  // นับเฉพาะพัสดุขนส่ง Flash ที่ไม่ได้ยกเลิก — ตรงกับตัวเลข "Flash รับ x/y" บนการ์ดกรง
+  const inCage: Prisma.ManifestParcelWhereInput = {
     manifestId: { in: manifestIds },
-    flashState: null,
     OR: [{ shippingMethod: null }, { shippingMethod: "" }, { shippingMethod: { contains: "flash", mode: "insensitive" } }],
-    AND: [
-      { OR: [{ bsState: null }, { bsState: { notIn: ["shipped", "completed", "canceled", "cancelled", "cancel"] } }] },
-      uncheckedOnly ? { flashFetchedAt: null } : {},
-    ],
+    AND: [{ OR: [{ bsState: null }, { bsState: { notIn: ["canceled", "cancelled", "cancel"] } }] }],
   };
-  const ask = await db.manifestParcel.findMany({ where: notYet, select: { id: true } });
-  if (!ask.length) {
-    revalidatePath("/", "layout");
-    return { ok: true, message: "รถรับครบทุกชิ้นแล้ว — ไม่ต้องถาม Flash" };
-  }
+  const notYet: Prisma.ManifestParcelWhereInput = {
+    ...inCage,
+    flashState: null,
+    AND: [{ OR: [{ bsState: null }, { bsState: { notIn: ["shipped", "completed", "canceled", "cancelled", "cancel"] } }] }],
+  };
+  const countLeft = () => db.manifestParcel.count({ where: notYet });
 
-  // 1) ถาม BigSeller ก่อน: "จัดส่งแล้ว" = รถรับไปแล้ว — ~1 request ต่อ 300 ออเดอร์ ไม่ใช้โควตาหน้าเว็บ Flash
-  const bs = await syncManifestStatuses(manifestIds, { notify: true });
-  const left = await db.manifestParcel.findMany({ where: { ...notYet, id: { in: ask.map((p) => p.id) } }, select: { id: true } });
-  let message = bs.ok
-    ? `ยังไม่ยืนยัน ${ask.length} ชิ้น · BigSeller ยืนยันจัดส่งแล้ว ${ask.length - left.length} ชิ้น`
-    : `ยังไม่ยืนยัน ${ask.length} ชิ้น · ถาม BigSeller ไม่ได้: ${bs.message.split("\n")[0]}`;
-  let ok = left.length === 0;
-
-  // 2) ที่เหลือ (BigSeller ยังเป็น "รอรับสินค้า" — อัปเดตช้ากว่า Flash) ค่อยถาม Flash เฉพาะชิ้นพวกนี้
-  //    Flash พักอยู่ / โดนบล็อก / ต่อไม่ติด = ไม่ถือว่าพัง ใช้ผล BigSeller ไปก่อน (ไม่ยิง Flash ซ้ำให้โดนนานขึ้น)
-  const paused = flashWebCooldown();
-  if (left.length && paused) {
-    message += ` · Flash พักอยู่ถึง ${paused.until.toLocaleTimeString("th-TH", { timeZone: "Asia/Bangkok", hour: "2-digit", minute: "2-digit" })} — ใช้ผล BigSeller · ยังรอยืนยัน ${left.length} ชิ้น`;
-    ok = bs.ok;
-  } else if (left.length) {
-    const flash = await refreshFlashStatuses({ parcelIds: left.map((p) => p.id) }, { force: true });
-    syncSheets(flash);
-    if (flash.ok) {
-      message += ` · ถาม Flash ${left.length} ชิ้นที่เหลือ · ${flash.message}`;
-    } else {
-      const still = await db.manifestParcel.count({ where: { ...notYet, id: { in: left.map((p) => p.id) } } });
-      message += ` · Flash ไม่ตอบ (บล็อก/ต่อไม่ติด) — ใช้ผล BigSeller${still ? ` · ยังรอยืนยัน ${still} ชิ้น` : ""}`;
-      console.warn(`[cage-flash] Flash ไม่ตอบ: ${flash.message}`);
+  const before = await countLeft();
+  // ครบแล้วไม่ต้องถามใคร — ตอบทันที
+  if (before) {
+    // ปกติ 2–4 วิ · BigSeller ช้าผิดปกติ (เคยถึง 156 วิ) ไม่ให้ปุ่มหมุนค้าง — ตอบเจ้าหน้าที่ก่อน ให้ดึงต่อเบื้องหลัง
+    const sync = syncManifestStatuses(manifestIds, { notify: true });
+    const bs = await Promise.race([sync, new Promise<null>((r) => setTimeout(() => r(null), CAGE_CHECK_MAX_MS))]);
+    if (!bs) {
+      after(sync.catch(() => {})); // ดึงต่อจนเสร็จ — กดใหม่ทีหลังจะเห็นผล
+      return { ok: false, message: "BigSeller ตอบช้า — รอสักครู่แล้วกดใหม่" };
     }
-    ok = flash.ok || bs.ok;
-  } else {
-    message += " — ไม่ต้องถาม Flash";
+    if (!bs.ok) {
+      audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"} · BigSeller: ${bs.message}`);
+      return { ok: false, message: "เช็คไม่ได้ — ลองใหม่อีกครั้ง" };
+    }
   }
+  const [left, total] = await Promise.all([before ? countLeft() : 0, db.manifestParcel.count({ where: inCage })]);
+  const ok = left === 0;
+  const message = left ? `รับแล้ว ${total - left}/${total} · ยังไม่รับ ${left}` : `ครบ ${total}/${total} ✓`;
 
-  audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · ${message}`);
+  audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · BigSeller · ${message}`);
   revalidatePath("/", "layout");
   return { ok, message };
 }

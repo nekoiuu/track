@@ -23,7 +23,8 @@ const DAY = 86_400_000;
 const num = (k: string, d: number) => (Number(process.env[k]) > 0 ? Number(process.env[k]) : d);
 
 export const tickConfig = () => ({
-  flashLimit: num("TRACK_TICK_FLASH_LIMIT", 400),
+  // 400 โดน "บ่อยเกินไป" เกือบทุกรอบ (ธ.ค. 2026) — 200 เหลือโควตาให้ปุ่มเช็คกรงของเจ้าหน้าที่
+  flashLimit: num("TRACK_TICK_FLASH_LIMIT", 200),
   flashStaleMinutes: num("TRACK_FLASH_STALE_MINUTES", 120),
   bsStaleMinutes: num("TRACK_BS_STALE_MINUTES", 60),
   bsManifests: num("TRACK_TICK_BS_MANIFESTS", 20),

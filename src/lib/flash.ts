@@ -150,7 +150,8 @@ async function trackBatch(nos: string[]): Promise<FlashResult[]> {
       "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Mobile Safari/537.36",
     },
     body: JSON.stringify({ search: nos.join(",") }),
-    signal: AbortSignal.timeout(20_000),
+    // ปกติ Flash ตอบไม่ถึง 2 วิ — รอนานกว่านี้มีแต่ทำให้ปุ่มหมุนค้าง
+    signal: AbortSignal.timeout(12_000),
     cache: "no-store",
   });
   if (res.status === 403 || res.status === 429) throw new FlashBlockedError(`HTTP ${res.status}`);
@@ -164,6 +165,9 @@ async function trackBatch(nos: string[]): Promise<FlashResult[]> {
   } catch {
     throw new FlashBlockedError(/<html|<!doctype/i.test(raw.slice(0, 500)) ? "ได้หน้าเว็บแทน JSON" : "ไม่ได้ตอบเป็น JSON");
   }
+  // "ท่านมีดำเนินการบ่อยเกินไป กรุณาลองใหม่ในอีก 1 นาที" มากับ HTTP 200 + code ≠ 1 — ต้องนับเป็นโดนจำกัด
+  // (เดิมนับเป็น error ธรรมดา → ไม่พัก ยิงต่อจนครบทุกชุด ทำให้ Flash จำกัดเราต่อเนื่อง ปุ่มเช็คกรงช้า/ล้มตาม)
+  if (body?.code !== 1 && /บ่อยเกินไป|ลองใหม่ในอีก|frequent|too many/i.test(body?.message ?? "")) throw new FlashBlockedError(`Flash ตอบ: ${body?.message}`);
   if (!body || body.code !== 1) throw new Error(`Flash ตอบไม่สำเร็จ: ${body?.message ?? "รูปแบบข้อมูลไม่ถูกต้อง"}`);
 
   const byNo = new Map<string, FlashResult>();
