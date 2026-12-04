@@ -6,12 +6,12 @@ import { Prisma } from "@/generated/prisma/client";
 import type { ParcelStatus } from "@/generated/prisma/enums";
 import { TZ } from "@/lib/format";
 import type { ParcelItem } from "@/lib/products";
-import { SHEETS_HINT, SheetsError, dailyTabName, ensureDailyHeader, listDailyTabs, sheetsConfigured, trackingRowsOf, upsertDailyTabs, writeSnapshotTab, type KeyedRow, type Rgb, type SheetRow } from "@/lib/sheets";
+import { SHEETS_HINT, SheetsError, dailyTabName, ensureDailyHeader, listDailyTabs, sheetsConfigured, trackingRowsOf, upsertDailyTabs, type KeyedRow, type Rgb, type SheetRow } from "@/lib/sheets";
 import { PARCEL_STATUS_LABEL, STOCK_IN_NOTE, canCallBigSeller, fetchParcelOrderLog, fetchShippers, syncManifestStatuses, type OrderLogEntry } from "@/lib/bigseller";
 import { carrierFamily, flashLabel, flashTone, parcelTone, type CarrierFamily, type FlashTone } from "@/lib/flash-state";
 import { refreshFlashStatuses } from "@/lib/flash";
-import { RETURN_KIND_LABEL, TRACK_TABS, cancelled, returnKind, shippedSets, tabWhere, type TrackTab } from "@/lib/tracking";
-import { CASE_COLUMNS, SHEET_COLUMNS } from "@/lib/sheets-columns";
+import { RETURN_KIND_LABEL, cancelled, returnKind } from "@/lib/tracking";
+import { SHEET_COLUMNS } from "@/lib/sheets-columns";
 import { parcelToken, publicBase } from "@/lib/share";
 import { requirePickupAccess, visiblePickupIds } from "@/lib/pickup-access";
 
@@ -175,7 +175,7 @@ async function fillItems(parcelIds: string[]) {
   const need = await db.manifestParcel.findMany({ where: { ...where, orderNo: { not: null } }, select: { manifestId: true } });
   if (!need.length) return { missing: 0, reason: "" };
   if (!(await canCallBigSeller())) return { missing: need.length, reason: "เชื่อม BigSeller ไม่ได้ — ตั้ง cookie ที่หน้า /sync" };
-  await syncManifestStatuses([...new Set(need.map((p) => p.manifestId))], { notify: false }).catch(() => null);
+  await syncManifestStatuses([...new Set(need.map((p) => p.manifestId))]).catch(() => null);
   const missing = await db.manifestParcel.count({ where: { ...where, orderNo: { not: null } } });
   return { missing, reason: "BigSeller ไม่ตอบรายการสินค้า" };
 }
@@ -379,89 +379,6 @@ export async function updateSentToSheets(from = 0, days = 30): Promise<SheetsUpd
     total: tabs.length,
     updated,
   };
-}
-
-/**
- * ปุ่ม "ส่งเคสนี้ไป Sheets" ในหน้าติดตามสถานะ — ทุกชิ้นในเคสนั้น (ไม่ใช่แค่หน้าที่เห็น)
- * ลงแท็บ "ติดตาม-<ชื่อเคส>" เขียนทับทั้งแท็บ = รายการล่าสุดเสมอ · แถว 1 เป็นหัวตาราง
- */
-export async function exportTrackingCase(tab: TrackTab, rangeDays: number, staleDays: number): Promise<SheetsState> {
-  const user = await requireUser();
-  if (!sheetsConfigured()) return { ok: false, message: "ยังไม่ได้ตั้งค่า Google Sheets ใน .env" };
-  const info = TRACK_TABS.find((t) => t.key === tab);
-  if (!info) return { ok: false, message: "ไม่รู้จักเคสนี้" };
-
-  const where = tabWhere(tab, { rangeDays, staleDays }, await shippedSets(rangeDays, staleDays));
-  const first = await db.manifestParcel.findMany({ where, select: { id: true }, take: MAX_ROWS });
-  const note = await prepare(first.map((p) => p.id));
-
-  // อ่านเคสใหม่หลังเช็ค Flash — ชิ้นที่เพิ่งจบ (เช่น เซ็นรับแล้ว) หลุดจากเคสไปเอง
-  const parcels = await db.manifestParcel.findMany({
-    where,
-    take: MAX_ROWS,
-    orderBy: [{ flashRoutedAt: { sort: "asc", nulls: "first" } }, { trackingNo: "asc" }],
-    select: {
-      id: true,
-      trackingNo: true,
-      orderNo: true,
-      status: true,
-      statusNote: true,
-      flashState: true,
-      flashStateText: true,
-      flashNotFound: true,
-      flashLastRoute: true,
-      flashRoutedAt: true,
-      bsStatusText: true,
-      // ใช้แยกสี "ยกเลิก · ไม่ได้ไปกับรถ · ได้ของคืนแล้ว" (toneOf → returnKind)
-      bsState: true,
-      shippingMethod: true,
-      items: true,
-      scannedBy: true,
-      scannedAt: true,
-      orderLog: true,
-      manifest: {
-        select: {
-          manifestNo: true,
-          pickups: { where: { pickup: { status: "DONE" } }, orderBy: { createdAt: "desc" }, take: 1, select: { pickup: { select: { plate: true, departedAt: true } } } },
-        },
-      },
-    },
-  });
-
-  const now = Date.now();
-  const base = await publicBase();
-  const statusCols = [CASE_COLUMNS.indexOf("สถานะร้าน"), CASE_COLUMNS.indexOf("สถานะ Flash")];
-  const rows = parcels.map((p) => {
-    const truck = p.manifest.pickups[0]?.pickup;
-    const since = p.flashRoutedAt ?? truck?.departedAt ?? null;
-    return colored([
-      text(p.trackingNo),
-      text(p.orderNo),
-      safe(itemsText(p.items)),
-      PARCEL_STATUS_LABEL[p.status],
-      safe(flashLabel(p) ?? ""),
-      safe(p.flashLastRoute),
-      when(p.flashRoutedAt),
-      since ? Math.floor((now - since.getTime()) / 86_400_000) : "",
-      safe(truck?.plate),
-      when(truck?.departedAt),
-      text(p.manifest.manifestNo),
-      scannerText(p),
-      when(p.scannedAt),
-      safe(p.statusNote),
-      linkCell(base, p.id),
-    ], toneOf(p), statusCols);
-  });
-
-  const title = `ติดตาม-${info.label.replace(/[\/?*\[\]:]/g, "-")}`;
-  try {
-    const r = await writeSnapshotTab(title, CASE_COLUMNS, rows);
-    audit(user, "sheets.case", "parcel", null, `${info.label}: ${r.total} แถว`);
-    return { ok: true, message: `ส่ง “${info.label}” ${r.total} แถวไปแท็บ ${title} แล้ว${r.created ? " (สร้างแท็บใหม่)" : " (เขียนทับรายการเดิม)"}${note}` };
-  } catch (e) {
-    console.warn("[sheets] ส่งเคสไม่สำเร็จ:", e);
-    return { ok: false, message: SHEETS_HINT[e instanceof SheetsError ? e.kind : "other"] };
-  }
 }
 
 /**

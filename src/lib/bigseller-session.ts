@@ -1,5 +1,4 @@
 import { prisma } from "./prisma";
-import { cookieDeadText, notify } from "./line";
 
 /**
  * cookie BigSeller ที่ใช้อยู่ — ตัวจริงอยู่ใน DB (ตาราง BigSellerSession)
@@ -81,11 +80,6 @@ export function coolingDown(s: { lastErrorKind: string | null; lastErrorAt: Date
 export async function recordResult(api: Api, err?: Error & { kind?: string }) {
   await saving;
   const now = new Date();
-  const dying = err && (err.kind === "auth" || err.kind === "no-cookie");
-  // แจ้ง LINE เฉพาะตอนเพิ่งตาย (cookie นี้ยังไม่เคยถูกจดว่าตาย) — keep-alive / sync ซ้ำ ๆ จะไม่แจ้งซ้ำ
-  const wasAlive = dying
-    ? (await prisma.bigSellerSession.findUnique({ where: { id: ID }, select: { deadCookie: true } }))?.deadCookie !== api.getCookie()
-    : false;
   await prisma.bigSellerSession.updateMany({
     where: { id: ID },
     data: err
@@ -97,10 +91,6 @@ export async function recordResult(api: Api, err?: Error & { kind?: string }) {
         }
       : { lastOkAt: now, deadCookie: null },
   });
-  if (wasAlive) {
-    // ไม่ await ต่อ — ส่ง LINE ช้า/พังต้องไม่ทำให้งาน BigSeller ช้าตาม
-    void notify("cookie", cookieDeadText(err!.kind!)).catch((e) => console.warn("[line] แจ้ง cookie ไม่สำเร็จ:", e));
-  }
 }
 
 /** แปะ cookie ใหม่จากหน้าเว็บ */

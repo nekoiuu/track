@@ -211,7 +211,6 @@ model ManifestParcel {
 
   manifest Manifest     @relation(fields: [manifestId], references: [id], onDelete: Cascade)
   returns  ReturnScan[]
-  events   ParcelEvent[]
 
   @@unique([manifestId, trackingNo])
   @@index([trackingNo])
@@ -381,23 +380,4 @@ model Activity {
 enum UserRole {
   ADMIN // อนุมัติคนสมัคร · จัดการผู้ใช้ · ดูประวัติการใช้งานของทุกคน
   STAFF // ใช้งานทั่วไป · เห็นประวัติของตัวเองเท่านั้น
-}
-
-/// เหตุการณ์สถานะเปลี่ยน — รอบเบื้องหลัง (track-tick) เขียนทุกครั้งที่ Flash/BigSeller/ร้าน เปลี่ยน
-/// หน้าเว็บดูจากตารางนี้ว่ามีอะไรใหม่ (ไม่ต้องยิงถามขนส่งเอง)
-model ParcelEvent {
-  id         String   @id @default(cuid())
-  parcelId   String
-  trackingNo String
-  source     String // flash | bigseller
-  field      String // flashState | bsStatus | status
-  fromValue  String?
-  toValue    String?
-  text       String? // ข้อความอ่านง่าย เช่น "กำลังนำส่ง → เซ็นรับแล้ว"
-  createdAt  DateTime @default(now())
-
-  parcel ManifestParcel @relation(fields: [parcelId], references: [id], onDelete: Cascade)
-
-  @@index([createdAt])
-  @@index([parcelId, createdAt])
 }

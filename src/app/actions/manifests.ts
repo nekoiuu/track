@@ -20,7 +20,7 @@ import { fmtWeight, normalizeCode } from "@/lib/format";
 import { totalWeight } from "@/lib/products";
 import { createManualManifest, expandManifestCode, isFullManifestNo, linkPendingPickupManifests, orphanManifestWhere } from "@/lib/manifests";
 import { fetchManifestTrackings, fetchParcelOrderLog, syncManifestStatuses, syncManifests } from "@/lib/bigseller";
-import { refreshFlashStatuses } from "@/lib/flash";
+import { flashWebCooldown, refreshFlashStatuses } from "@/lib/flash";
 import type { FlashTone } from "@/lib/flash-state";
 import { FLASH_ROUND, bigSellerRound, pickupFlashRound, roundWaitMs, type FlashRoundState } from "@/lib/pickup-rounds";
 import { TRACK_COUNTS_TAG, TRACK_TABS, shippedSets, tabWhere, type TrackTab } from "@/lib/tracking";
@@ -177,6 +177,10 @@ export async function runPickupStatusSync(pickupId: string): Promise<SyncState> 
 
 /** ปุ่มเช็คกรงรอ BigSeller นานสุดเท่านี้ — เกินแล้วตอบเจ้าหน้าที่ก่อน ดึงต่อเบื้องหลัง */
 const CAGE_CHECK_MAX_MS = 15_000;
+/** เหลือไม่เกินเท่านี้ค่อยถาม Flash (3 ชุด × 10 = ยิงพร้อมกันรอบเดียว) */
+const CAGE_FLASH_MAX = 30;
+/** รอ Flash นานสุด — เกินแล้วตอบด้วยผล BigSeller ให้ Flash ทำต่อเบื้องหลัง */
+const CAGE_FLASH_WAIT_MS = 8_000;
 
 /**
  * ปุ่มเช็ค Flash ทีละกรงในหน้ารอบรถ — เฉพาะใบที่คันนี้ยิงลงกรงนั้น (cageId null = ใบที่ไม่ได้ลงกรง)
@@ -188,8 +192,7 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
   if (!pms.length) return { ok: true, message: "กรงนี้ยังไม่มีใบนำจ่าย" };
   const manifestIds = [...new Set(pms.map((pm) => pm.manifestId!))];
 
-  // เช็คจาก BigSeller อย่างเดียว ("จัดส่งแล้ว" = รถรับไปแล้ว) — ไม่ยิงหน้าเว็บ Flash จากปุ่มนี้
-  // (Flash จำกัดจำนวนครั้ง กดแล้วหมุนนาน/โดนบล็อก · สถานะ Flash ยังอัปเดตจากงานเบื้องหลังตามปกติ)
+  // BigSeller เป็นหลัก ("จัดส่งแล้ว" = รถรับไปแล้ว) · Flash เฉพาะไม่กี่ชิ้นที่ BigSeller ยังไม่ขยับ
   // นับเฉพาะพัสดุขนส่ง Flash ที่ไม่ได้ยกเลิก — ตรงกับตัวเลข "Flash รับ x/y" บนการ์ดกรง
   const inCage: Prisma.ManifestParcelWhereInput = {
     manifestId: { in: manifestIds },
@@ -201,55 +204,44 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
     flashState: null,
     AND: [{ OR: [{ bsState: null }, { bsState: { notIn: ["shipped", "completed", "canceled", "cancelled", "cancel"] } }] }],
   };
-  const countLeft = () => db.manifestParcel.count({ where: notYet });
+  const pendingIds = async () => (await db.manifestParcel.findMany({ where: notYet, select: { id: true } })).map((p) => p.id);
+  const within = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
 
-  const before = await countLeft();
-  // ครบแล้วไม่ต้องถามใคร — ตอบทันที
-  if (before) {
-    // ปกติ 2–4 วิ · BigSeller ช้าผิดปกติ (เคยถึง 156 วิ) ไม่ให้ปุ่มหมุนค้าง — ตอบเจ้าหน้าที่ก่อน ให้ดึงต่อเบื้องหลัง
-    const sync = syncManifestStatuses(manifestIds, { notify: true });
-    const bs = await Promise.race([sync, new Promise<null>((r) => setTimeout(() => r(null), CAGE_CHECK_MAX_MS))]);
-    if (!bs) {
-      after(sync.catch(() => {})); // ดึงต่อจนเสร็จ — กดใหม่ทีหลังจะเห็นผล
-      return { ok: false, message: "BigSeller ตอบช้า — รอสักครู่แล้วกดใหม่" };
+  // ชิ้นที่ยืนยันแล้ว (Flash มีสถานะ / BigSeller จัดส่งแล้ว) เก็บไว้แล้ว ไม่ถามซ้ำ — ถามเฉพาะชิ้นที่ยังไม่ยืนยัน
+  let pending = await pendingIds();
+  const steps: string[] = [];
+  if (pending.length) {
+    // 1) BigSeller เฉพาะออเดอร์ที่ยังไม่ยืนยัน (ปกติ ~2 วิ) · ช้าผิดปกติไม่ให้ปุ่มค้าง — ดึงต่อเบื้องหลัง
+    const sync = syncManifestStatuses(manifestIds, { parcelIds: pending });
+    const bs = await within(sync, CAGE_CHECK_MAX_MS);
+    if (!bs) after(sync.catch(() => {}));
+    if (bs?.ok) {
+      steps.push("BigSeller");
+      pending = await pendingIds();
     }
-    if (!bs.ok) {
-      audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"} · BigSeller: ${bs.message}`);
-      return { ok: false, message: "เช็คไม่ได้ — ลองใหม่อีกครั้ง" };
+
+    // 2) BigSeller อัปเดตช้ากว่า Flash (Flash รับแล้วแต่ BigSeller ยังรอรับสินค้าได้หลายนาที)
+    //    เหลือไม่กี่ชิ้น → ถาม Flash เฉพาะชิ้นพวกนี้ (≤ 30 ชิ้น = 1 รอบ ไม่ทำให้โดนจำกัด) · Flash พักอยู่ = ข้าม
+    if (pending.length && pending.length <= CAGE_FLASH_MAX && !flashWebCooldown()) {
+      const flash = refreshFlashStatuses({ parcelIds: pending }, { force: true });
+      const fr = await within(flash, CAGE_FLASH_WAIT_MS);
+      if (!fr) after(flash.then(syncSheets).catch(() => {}));
+      else {
+        syncSheets(fr);
+        steps.push("Flash");
+        pending = await pendingIds();
+      }
     }
+    if (!steps.length) return { ok: false, message: bs ? "เช็คไม่ได้ — ลองใหม่อีกครั้ง" : "ตอบช้า — รอสักครู่แล้วกดใหม่" };
   }
-  const [left, total] = await Promise.all([before ? countLeft() : 0, db.manifestParcel.count({ where: inCage })]);
+  const total = await db.manifestParcel.count({ where: inCage });
+  const left = pending.length;
   const ok = left === 0;
   const message = left ? `รับแล้ว ${total - left}/${total} · ยังไม่รับ ${left}` : `ครบ ${total}/${total} ✓`;
 
-  audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · BigSeller · ${message}`);
+  audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · ${steps.join("+") || "ไม่ต้องถาม"} · ${message}`);
   revalidatePath("/", "layout");
   return { ok, message };
-}
-
-/** ปุ่ม "เช็ค Flash หน้านี้" ในหน้าติดตามสถานะ — เฉพาะชิ้นที่แสดงอยู่ (ไม่เกิน 1 หน้า) */
-export async function runTrackingFlash(parcelIds: string[], uncheckedOnly = false): Promise<SyncState> {
-  const user = await requireUser();
-  // SyncButton ส่ง state ก่อนหน้าเป็นอาร์กิวเมนต์ที่ 2 → ต้องเป็น true จริง ๆ เท่านั้น
-  const only = uncheckedOnly === true;
-  const r = await refreshFlashStatuses({ parcelIds: parcelIds.slice(0, 100) }, only ? { uncheckedOnly: true } : { force: true });
-  syncSheets(r);
-  if (only && !r.count) return { ok: true, message: "หน้านี้เช็คครบทุกชิ้นแล้ว" };
-  audit(user, "tracking.flash", "parcel", null, r.message);
-  revalidatePath("/tracking");
-  revalidateTag(TRACK_COUNTS_TAG, "max");
-  return { ok: r.ok, message: r.message };
-}
-
-/**
- * เปิดหน้าติดตามสถานะ → เช็ค Flash เบื้องหลังเฉพาะชิ้นในหน้าที่ข้อมูลเก่า (ไม่ force · ข้ามชิ้นที่จบแล้ว/เพิ่งเช็ค)
- * ไม่ revalidate — หน้าเว็บเรียก router.refresh() เอง · ไม่บันทึกประวัติ (ทำเองทุกครั้งที่เปิดหน้า)
- */
-export async function autoRefreshTrackingFlash(parcelIds: string[]): Promise<SyncState> {
-  await requireUser();
-  const r = await refreshFlashStatuses({ parcelIds: parcelIds.slice(0, 60) }, { staleMinutes: 30 });
-  syncSheets(r);
-  return { ok: r.ok, message: r.message };
 }
 
 /** ปุ่ม "เช็ค Flash" ในหน้าพัสดุ 1 ชิ้น */
@@ -322,7 +314,7 @@ export type { FlashRoundState } from "@/lib/pickup-rounds";
  * ปุ่ม "ดึงสถานะ Flash" ในหน้ารอบรถ (ทั้งวัน) — ทีละรอบ ไม่เกิน FLASH_ROUND ชิ้น
  * หน้าเว็บเรียกซ้ำจน remaining = 0 โดยพักตาม waitMs ระหว่างรอบ (กันโดน Flash บล็อก)
  * @param before ดึงชิ้นที่ยังไม่เคยเช็ค หรือเช็คก่อนเวลานี้ (ms) · 0 = เฉพาะที่ยังไม่เคยเช็ค
- * ตัวรอบจริงอยู่ที่ lib/pickup-rounds.ts (ใช้ร่วมกับรอบอัตโนมัติตอนตี 3 → lib/nightly-check.ts)
+ * ตัวรอบจริงอยู่ที่ lib/pickup-rounds.ts
  */
 export async function refreshPickupsFlash(pickupIds: string[], before: number, tones: FlashTone[] | null = null): Promise<FlashRoundState> {
   const user = await requireUser();

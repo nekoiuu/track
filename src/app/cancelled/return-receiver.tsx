@@ -164,8 +164,8 @@ export function ReturnReceiver({ parcels }: { parcels: ReturnCandidate[] }) {
           {matches.length === 0 ? (
             <p className="rounded-xl bg-canvas-soft-2 px-4 py-3 text-sm text-body">
               ไม่มี “{term}” ในรายการยกเลิก / ตีกลับที่รอคืน —เช็คเลขอีกที หรือค้นทุกพัสดุที่{" "}
-              <Link href={`/tracking?tab=all&q=${term}`} className="font-medium text-link underline">
-                หน้าติดตาม
+              <Link href={`/search?q=${encodeURIComponent(term)}`} className="font-medium text-link underline">
+                หน้าค้นหา
               </Link>
             </p>
           ) : (

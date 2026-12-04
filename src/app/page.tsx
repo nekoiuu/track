@@ -7,10 +7,7 @@ import { requireUser } from "@/lib/auth";
 import { pickupScope } from "@/lib/pickup-access";
 import { dayRange, fmtDateTime, fmtDuration, fmtTime, todayKey } from "@/lib/format";
 import { hasCookie } from "@/lib/bigseller";
-import { lineConfigured } from "@/lib/line";
-import { tabCounts, type TrackTab } from "@/lib/tracking";
-import { runStatusReportNow, sendDailyReport } from "@/app/actions/line";
-import { SyncButton } from "@/components/client-actions";
+import { awaitingReturn } from "@/lib/tracking";
 import { DataTable, Empty, HIDE_SM, Mono, Notice, Page, Panel, PickupStatusPill, Section } from "@/components/kit";
 import { AnimatedNumber } from "@/components/motion";
 import { DoingCards, plateVT } from "@/components/pickup-cards";
@@ -27,18 +24,6 @@ const withParcels = {
   },
 } as const;
 
-/** ค่าเริ่มต้นเดียวกับหน้าติดตาม — ตัวเลขบนหน้าแรกตรงกับที่เห็นเมื่อกดเข้าไป */
-const RANGE_DAYS = 30;
-const staleDays = () => Number(process.env.STATUS_STUCK_DAYS) || 2;
-
-/** รายการ "ต้องตาม" — กดแล้วไปแท็บนั้นในหน้าติดตาม */
-const FOLLOW: { tab: TrackTab; label: string; hint?: (stale: number) => string; tone: "red" | "amber" | "neutral" }[] = [
-  { tab: "cancel", label: "ยกเลิกแล้ว ยังไม่ได้ของคืน", tone: "red" },
-  { tab: "stale", label: "สถานะไม่ขยับ", hint: (d) => `Flash ไม่มีความเคลื่อนไหวเกิน ${d} วัน`, tone: "amber" },
-  { tab: "problem", label: "ตีกลับ / มีปัญหา", tone: "amber" },
-  { tab: "notfound", label: "ยังไม่เข้า Flash", tone: "neutral" },
-];
-
 const BADGE = {
   red: "bg-error-soft text-error-deep",
   amber: "bg-warning-soft text-warning-deep",
@@ -48,12 +33,10 @@ const BADGE = {
 export default async function Dashboard() {
   await connection();
   const today = dayRange(todayKey());
-  const stale = staleDays();
-  const opts = { rangeDays: RANGE_DAYS, staleDays: stale };
   // รอบรถ: staff เห็นเฉพาะงานของตัวเอง · ต้องตาม (พัสดุ) เห็นทั้งร้าน
   const mine = await pickupScope(await requireUser());
 
-  const [cookie, doing, doneToday, unlinked, returnsToday, lastSync, follow] = await Promise.all([
+  const [cookie, doing, doneToday, unlinked, returnsToday, lastSync, toReturn] = await Promise.all([
     hasCookie(),
     db.pickup.findMany({
       where: { ...mine, status: "DOING" },
@@ -68,10 +51,8 @@ export default async function Dashboard() {
     db.pickupManifest.count({ where: { manifestId: null, pickup: mine } }),
     db.returnScan.count({ where: { receivedAt: today } }),
     db.syncRun.findFirst({ where: { kind: "manifests" }, orderBy: { startedAt: "desc" } }),
-    // ตัวเลขเดียวกับแท็บในหน้าติดตาม — แคช 2 นาทีใช้ร่วมกัน (นับสดทุกครั้งช้าหลายวินาที)
-    tabCounts(opts.rangeDays, opts.staleDays)
-      .then((c) => FOLLOW.map((f) => c[f.tab]))
-      .catch(() => FOLLOW.map(() => 0)),
+    // ยกเลิก/ตีกลับที่ยังไม่ได้ของคืน — ตัวเลขเดียวกับหน้า "ของยกเลิก"
+    db.manifestParcel.count({ where: awaitingReturn }).catch(() => 0),
   ]);
 
   // ใบที่แบ่งหลายคัน นับเฉพาะส่วนของคันนั้น (ไม่นับซ้ำ)
@@ -79,8 +60,6 @@ export default async function Dashboard() {
     p.manifests.reduce((n, pm) => n + takenOf(pm), 0);
   const parcelsToday = [...doing, ...doneToday].reduce((n, p) => n + parcelsOf(p), 0);
 
-  const trackHref = (tab: TrackTab) => `/tracking?${new URLSearchParams({ ...(tab !== "cancel" && { tab }), stale: String(stale) })}`;
-  const followRows = FOLLOW.map((f, i) => ({ ...f, count: follow[i] })).filter((f) => f.count > 0);
 
   const stats: [string, number, string?][] = [
     ["ปิดงานวันนี้", doneToday.length, "คัน"],
@@ -140,30 +119,22 @@ export default async function Dashboard() {
         )}
       </Section>
 
-      <Section
-        title="ต้องตาม"
-        aside={
-          <Link href={trackHref("all")} className="flex min-h-11 items-center text-sm text-link hover:underline">
-            ดูทั้งหมด
-          </Link>
-        }
-      >
-        {followRows.length === 0 && unlinked === 0 ? (
-          <Empty>ไม่มีพัสดุที่ต้องตามในช่วง {RANGE_DAYS} วัน</Empty>
+      <Section title="ต้องตาม">
+        {toReturn === 0 && unlinked === 0 ? (
+          <Empty>ไม่มีพัสดุที่ต้องตาม</Empty>
         ) : (
           <Panel className="divide-y overflow-hidden">
-            {followRows.map((f) => (
-              <Link key={f.tab} href={trackHref(f.tab)} className="flex min-h-14 items-center gap-3 px-4 py-2 hover:bg-muted/50 active:bg-muted">
-                <span className={cn("grid h-6 min-w-8 place-items-center rounded-full px-2 text-sm font-semibold tabular", BADGE[f.tone])}>
-                  {f.count.toLocaleString()}
+            {toReturn > 0 && (
+              <Link href="/cancelled" className="flex min-h-14 items-center gap-3 px-4 py-2 hover:bg-muted/50 active:bg-muted">
+                <span className={cn("grid h-6 min-w-8 place-items-center rounded-full px-2 text-sm font-semibold tabular", BADGE.red)}>
+                  {toReturn.toLocaleString()}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-medium">{f.label}</span>
-                  {f.hint && <span className="block text-xs text-mute">{f.hint(stale)}</span>}
+                  <span className="block text-[15px] font-medium">ยกเลิก / ตีกลับ ยังไม่ได้ของคืน</span>
                 </span>
                 <ChevronRightIcon className="size-4 shrink-0 text-mute" />
               </Link>
-            ))}
+            )}
             {unlinked > 0 && (
               <div className="flex min-h-14 items-center gap-3 px-4 py-2">
                 <span className={cn("grid h-6 min-w-8 place-items-center rounded-full px-2 text-sm font-semibold tabular", BADGE.neutral)}>{unlinked}</span>
@@ -263,13 +234,6 @@ export default async function Dashboard() {
         )}
       </Section>
 
-      {/* ส่งรายงานเข้า LINE — จอใหญ่เท่านั้น ไว้ท้ายหน้า (มือถืออยู่ในหน้าแจ้งเตือน LINE) */}
-      {lineConfigured() && (
-        <div className="hidden flex-wrap justify-end gap-2 border-t pt-4 sm:flex">
-          <SyncButton action={runStatusReportNow} label="รายงานสถานะพัสดุเข้า LINE" variant="outline" />
-          <SyncButton action={sendDailyReport} label="ส่งสรุปวันนี้เข้า LINE" variant="outline" />
-        </div>
-      )}
     </Page>
   );
 }

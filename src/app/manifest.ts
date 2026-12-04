@@ -26,7 +26,7 @@ export default function manifest(): MetadataRoute.Manifest {
     shortcuts: [
       { name: "เริ่มงานรถเข้า", url: "/pickups/new", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
       { name: "รอบรถ", url: "/pickups", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
-      { name: "ติดตามสถานะ", url: "/tracking", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
+      { name: "ยกเลิก / ตีกลับ", url: "/cancelled", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
     ],
   };
 }

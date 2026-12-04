@@ -12,7 +12,6 @@ import {
   HistoryIcon,
   LayoutDashboardIcon,
   LogOutIcon,
-  MessageCircleIcon,
   PackageSearchIcon,
   PlayIcon,
   PlusIcon,
@@ -21,7 +20,6 @@ import {
   TruckIcon,
   UsersIcon,
   BanIcon,
-  ActivityIcon,
   XIcon,
   type LucideIcon,
 } from "lucide-react";
@@ -48,8 +46,7 @@ const GROUPS: { title: string; links: NavLink[] }[] = [
   {
     title: "ติดตาม",
     links: [
-      { href: "/tracking", label: "ติดตามพัสดุ", short: "ติดตาม", icon: ActivityIcon },
-      { href: "/cancelled", label: "ยกเลิก / ตีกลับ", icon: BanIcon },
+      { href: "/cancelled", label: "ยกเลิก / ตีกลับ", short: "ยกเลิก", icon: BanIcon },
       { href: "/search", label: "ค้นหา", icon: SearchIcon },
     ],
   },
@@ -64,18 +61,17 @@ const GROUPS: { title: string; links: NavLink[] }[] = [
 const LINKS: NavLink[] = GROUPS.flatMap((g) => g.links);
 
 // มือถือ: แถบล่างโชว์เมนูหลัก ที่เหลือเก็บใน "เพิ่มเติม"
-const MAIN = ["/", "/pickups", "/tracking"];
+const MAIN = ["/", "/pickups", "/cancelled"];
 const MORE = LINKS.filter((l) => !MAIN.includes(l.href));
 
 // เมนูบัญชี (มุมขวาบนบนจอใหญ่ / ใน "เพิ่มเติม" บนมือถือ)
 const ACCOUNT: NavLink[] = [
   { href: "/activity", label: "ประวัติการใช้งาน", icon: HistoryIcon },
   { href: "/users", label: "ผู้ใช้", icon: UsersIcon },
-  { href: "/line", label: "แจ้งเตือน LINE", icon: MessageCircleIcon },
 ];
 
 /** เมนูที่เฉพาะแอดมินเห็น */
-const ADMIN_LINKS = ["/users", "/line"];
+const ADMIN_LINKS = ["/users"];
 
 export type NavUser = { name: string; username: string; admin: boolean } | null;
 
@@ -416,7 +412,7 @@ function MobileTabBar({ path, doing, user, pendingUsers }: { path: string; doing
             </span>
             <span className="-mt-2 text-[11px] font-medium text-brand">รับรถ</span>
           </Link>
-          {tab(link("/tracking"))}
+          {tab(link("/cancelled"))}
           <button
             type="button"
             onClick={() => setMoreOpen((o) => !o)}

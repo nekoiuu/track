@@ -1,9 +1,7 @@
 import "server-only";
 import { db } from "./db";
 import { linkPendingPickupManifests } from "./manifests";
-import { after } from "next/server";
 import { coolingDown, getSession, loadApi, recordResult } from "./bigseller-session";
-import { notifyCancelledAfter } from "./line-messages";
 import type { ParcelStatus } from "@/generated/prisma/enums";
 import type { ParcelItem } from "./products";
 import { awaitingReturn } from "./tracking";
@@ -532,13 +530,13 @@ type OrderRow = {
 export async function syncManifestStatuses(
   manifestIds: string[],
   {
-    notify = true,
     untrackedOnly = false,
+    parcelIds,
   }: {
-    /** แจ้ง LINE เมื่อเจอยกเลิกหลังขึ้นรถใหม่ (ต้องอยู่ใน request — รายงานประจำวันปิดไว้ เพราะสรุปเองอยู่แล้ว) */
-    notify?: boolean;
     /** เฉพาะชิ้นที่ยังติดตามอยู่ (สำเร็จ/ยกเลิกที่รายงานแล้วไม่ต้องดึงซ้ำ) */
     untrackedOnly?: boolean;
+    /** เฉพาะชิ้นเหล่านี้ (ปุ่มเช็คกรง: ถามแค่ชิ้นที่ยังไม่ยืนยัน) — ไม่นับว่าใบนี้ดึงสถานะครบแล้ว */
+    parcelIds?: string[];
   } = {},
 ) {
   if (!manifestIds.length) return { ok: true as const, count: 0, message: "ไม่มีใบนำจ่าย" };
@@ -546,7 +544,12 @@ export async function syncManifestStatuses(
 
   const [parcels, onTruckRows] = await Promise.all([
     db.manifestParcel.findMany({
-      where: { manifestId: { in: manifestIds }, orderNo: { not: null }, ...(untrackedOnly ? { trackingDoneAt: null } : {}) },
+      where: {
+        manifestId: { in: manifestIds },
+        orderNo: { not: null },
+        ...(untrackedOnly ? { trackingDoneAt: null } : {}),
+        ...(parcelIds ? { id: { in: parcelIds } } : {}),
+      },
       select: { id: true, manifestId: true, orderNo: true, packageNo: true, status: true, bsState: true, bsStatusText: true },
     }),
     // ใบไหนรถปิดงานออกไปแล้ว → ยกเลิกตอนนี้ = ยกเลิกหลังขึ้นรถ
@@ -569,7 +572,6 @@ export async function syncManifestStatuses(
     const tally = new Map<string, number>();
     let changed = 0;
     let missing = 0;
-    const newlyCancelled: string[] = [];
     const itemsOf = new Map<string, ParcelItem[]>();
     for (const p of parcels) {
       const r = (p.packageNo && byPackage.get(p.packageNo)) || byOrder.get(p.orderNo!);
@@ -593,7 +595,6 @@ export async function syncManifestStatuses(
       const next = statusFromBigSeller(o, p.status, onTruck.has(p.manifestId));
       if (!next && p.bsState === (o.state || null) && p.bsStatusText === (o.statusText || null)) continue; // ไม่มีอะไรเปลี่ยน
       if (next) changed++;
-      if (next === "CANCELLED_AFTER") newlyCancelled.push(p.id);
       // สถานะใน BigSeller ขยับ → จดเวลาไว้ (ไม่ขยับเกิน 2 วัน = ค้าง)
       const moved = p.bsState !== (o.state || null) || p.bsStatusText !== (o.statusText || null);
       const data = {
@@ -610,18 +611,14 @@ export async function syncManifestStatuses(
 
     await db.$transaction([
       ...[...groups.values()].map((g) => db.manifestParcel.updateMany({ where: { id: { in: g.ids } }, data: g.data })),
-      db.manifest.updateMany({ where: { id: { in: manifestIds } }, data: { statusesFetchedAt: new Date() } }),
+      // ดึงแค่บางชิ้น = ใบยังไม่ได้ดึงครบ → ไม่จดเวลา (งานเบื้องหลังจะได้ดึงทั้งใบตามรอบ)
+      ...(parcelIds ? [] : [db.manifest.updateMany({ where: { id: { in: manifestIds } }, data: { statusesFetchedAt: new Date() } })]),
     ]);
     // รายการสินค้าทุกกล่องใน query เดียว (unnest) — ทีละแถวจะช้ามากเพราะ DB อยู่ไกล
     if (itemsOf.size) {
       const ids = [...itemsOf.keys()];
       const json = ids.map((id) => JSON.stringify(itemsOf.get(id)));
       await db.$executeRaw`UPDATE "ManifestParcel" AS p SET items = v.items::jsonb, "itemsSyncedAt" = now() FROM unnest(${ids}::text[], ${json}::text[]) AS v(id, items) WHERE p.id = v.id`;
-    }
-
-    // ของที่เพิ่งพบว่ายกเลิกหลังขึ้นรถ → LINE (หลังตอบหน้าเว็บ) · รอบหน้าไม่แจ้งซ้ำ เพราะสถานะนี้ไม่ถูกทับแล้ว
-    if (notify && newlyCancelled.length) {
-      after(() => notifyCancelledAfter(newlyCancelled).catch((e) => console.warn("[line] แจ้งยกเลิกหลังขึ้นรถไม่สำเร็จ:", e)));
     }
 
     const summary = [...tally].sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s} ${n}`).join(" · ");

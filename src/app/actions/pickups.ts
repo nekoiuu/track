@@ -9,9 +9,6 @@ import { fmtDateTime, fromLocalInput, normalizeCode } from "@/lib/format";
 import { createManualManifest, deleteManifestsWithoutPickup, findManifestByGuesses, isFullManifestNo, manifestPrefixCandidates } from "@/lib/manifests";
 import { fetchManifestTrackings, refreshManifestsIfStale, syncManifestStatuses, watchDoingCancels } from "@/lib/bigseller";
 import { BS_CANCELLED_STATES } from "@/lib/tracking";
-import { notifyPickupClosed } from "@/lib/line-messages";
-import { refreshPickupStatuses } from "@/lib/status-report";
-import { lineConfigured } from "@/lib/line";
 import { cageTitle } from "@/lib/cage-name";
 import { applyCageShares, duplicateBlockReason, markCageDone, moveToCage, placeInCage, renameCage, tidyCage } from "@/lib/cages";
 import { canAccessPickup, requirePickupAccess, requirePickupManifestAccess } from "@/lib/pickup-access";
@@ -86,19 +83,6 @@ export async function closePickup(id: string, _: FormState, form: FormData): Pro
   });
   if (res.count) {
     audit(user, "pickup.close", "pickup", id, count.value != null ? `รถนับ ${count.value} ชิ้น` : null);
-    // สรุปรอบรถเข้า LINE หลังตอบหน้าเว็บแล้ว — ดึงสถานะ BigSeller ของรถคันนี้ก่อน (จัดส่งแล้ว/รอรับ/ยกเลิก กี่ชิ้น)
-    // ยังไม่ตั้งค่า LINE = ไม่ต้องยิง BigSeller เปล่า ๆ
-    if (lineConfigured()) {
-      after(async () => {
-        // เช็ค Flash ก่อนสรุป แต่ไม่รอเกิน 8 วินาที — บน serverless ฟังก์ชันมีเวลาจำกัด ช้าเกินแล้ว LINE ไม่ถูกส่งเลย
-        const note = await Promise.race([
-          refreshPickupStatuses(id).catch((e) => (console.warn("[line] ดึงสถานะก่อนสรุปไม่สำเร็จ:", e), "ดึงสถานะไม่สำเร็จ — ใช้สถานะล่าสุดที่เคยดึง")),
-          new Promise<string>((r) => setTimeout(() => r("เช็ค Flash ไม่ทัน — ใช้สถานะล่าสุดที่มี"), 8_000)),
-        ]);
-        const sent = await notifyPickupClosed(id, note).catch((e) => (console.warn("[line] สรุปปิดงานไม่สำเร็จ:", e), null));
-        console.log(`[line] สรุปปิดงาน ${id}: ${sent ? (sent.ok ? "ส่งแล้ว" : `ไม่สำเร็จ ${sent.error ?? ""}`) : "ไม่ได้ส่ง (ปิดการแจ้งเตือน close ไว้)"}`);
-      });
-    }
   }
   revalidatePath("/", "layout");
   return res.count ? { message: "ปิดงานแล้ว" } : { error: "งานนี้ปิดไปแล้ว" };

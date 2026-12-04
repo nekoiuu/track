@@ -17,10 +17,9 @@ export default async function LinksPage() {
   return (
     <Page>
       <PageHeader
-        crumbs={[{ href: "/tracking", label: "ติดตามสถานะ" }]}
         current="ลิงก์ที่แชร์"
         title="ลิงก์ที่แชร์"
-        description="เปิดได้โดยไม่ต้อง login · สร้างจากหน้าติดตามสถานะ (ลิงก์เคสนี้) หรือติ๊กเลือกพัสดุแล้วกด “ลิงก์”"
+        description="เปิดได้โดยไม่ต้อง login · ติ๊กเลือกพัสดุแล้วกด “ลิงก์”"
       />
       {links.length === 0 ? (
         <Empty>ยังไม่มีลิงก์ที่แชร์</Empty>

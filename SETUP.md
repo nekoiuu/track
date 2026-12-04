@@ -112,7 +112,6 @@ Vercel ไม่มีเซิร์ฟเวอร์เปิดค้าง 
 
 | เส้นทาง | ความถี่ | ทำอะไร |
 |---|---|---|
-| `GET /api/track/tick` | ทุก 15 นาที | ถามสถานะ Flash + ดึงสถานะ BigSeller (SPX / จับยกเลิก) |
 | `GET /api/bigseller/keepalive` | ทุก 15 นาที | ต่ออายุ cookie BigSeller |
 | `GET /api/line/daily` | ทุก 5 นาที | ส่งรายงานประจำวันเมื่อถึง `LINE_DAILY_AT` |
 

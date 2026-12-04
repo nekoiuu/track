@@ -29,8 +29,6 @@ import { CopyTrackingsButton } from "@/components/copy-trackings";
 import { RowCheck, SelectionBar } from "@/components/row-select";
 import { SendToSheetsButton } from "@/components/sheets-button";
 import { sheetsConfigured, sheetsUrl } from "@/lib/sheets";
-import { lineConfigured } from "@/lib/line";
-import { sendPickupReport } from "@/app/actions/line";
 import { dailyTabName } from "@/lib/sheets-columns";
 import { CollapseAllButton } from "@/components/fold";
 import { ParcelEditButton } from "@/components/parcel-edit";
@@ -215,7 +213,6 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
             </LinkButton>
             {/* มือถือ: ซ่อนปุ่มที่ใช้ไม่บ่อย ให้หัวหน้าโล่ง */}
             <span className="hidden gap-2 sm:contents">
-              {lineConfigured() && <SyncButton action={sendPickupReport.bind(null, pickup.id)} label="ส่งเข้า LINE" variant="outline" />}
               <PrintButton />
             </span>
             <ConfirmButton

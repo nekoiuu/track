@@ -14,7 +14,6 @@ import { TRACK_COUNTS_TAG } from "./tracking";
  * ใช้ร่วมกันระหว่าง
  *   - ปุ่ม "ดึงสถานะที่ยังไม่มี / ดึงใหม่ทั้งหมด" ในหน้ารอบรถ (app/actions/manifests.ts → refreshPickupsFlash)
  *   - ปุ่ม "เช็คหน้านี้ / เช็คทุกหน้า" ในหน้าติดตามสถานะ (refreshTrackingFlash)
- *   - รอบอัตโนมัติตอนตี 3 (lib/nightly-check.ts)
  * ไฟล์นี้ไม่ตรวจสิทธิ์ — คนเรียกต้องตรวจเอง (server action ตรวจ login · API ตรวจกุญแจ cron)
  */
 
@@ -49,7 +48,7 @@ export async function bigSellerRound(scope: Prisma.ManifestParcelWhereInput, bef
   const pending = async () => (await db.manifestParcel.findMany({ where, distinct: ["manifestId"], select: { manifestId: true } })).map((p) => p.manifestId);
   const ids = (await pending()).slice(0, BS_ROUND);
   if (!ids.length) return { ok: true, message: "เช็คครบแล้ว", checked: 0, remaining: 0, waitMs: 0 };
-  const r = await syncManifestStatuses(ids, { notify: true });
+  const r = await syncManifestStatuses(ids);
   if (!r.ok) return { ok: false, message: `BigSeller (SPX): ${r.message}`, checked: 0, remaining: 0, waitMs: 0 };
   revalidateTag(TRACK_COUNTS_TAG, "max");
   return { ok: true, message: `BigSeller (SPX) ${ids.length} ใบ: ${r.message.split("\n")[0]}`, checked: r.count, remaining: (await pending()).length, waitMs: 0 };
