@@ -177,10 +177,10 @@ export async function runPickupStatusSync(pickupId: string): Promise<SyncState> 
 
 /** ปุ่มเช็คกรงรอ BigSeller นานสุดเท่านี้ — เกินแล้วตอบเจ้าหน้าที่ก่อน ดึงต่อเบื้องหลัง */
 const CAGE_CHECK_MAX_MS = 15_000;
-/** เหลือไม่เกินเท่านี้ค่อยถาม Flash (3 ชุด × 10 = ยิงพร้อมกันรอบเดียว) */
-const CAGE_FLASH_MAX = 30;
+/** ถาม Flash ต่อครั้งไม่เกินเท่านี้ (10 request · ไม่มีงานเบื้องหลังแย่งโควตาแล้ว ~500 ชิ้น/นาที เหลือพอ) */
+const CAGE_FLASH_MAX = 100;
 /** รอ Flash นานสุด — เกินแล้วตอบด้วยผล BigSeller ให้ Flash ทำต่อเบื้องหลัง */
-const CAGE_FLASH_WAIT_MS = 8_000;
+const CAGE_FLASH_WAIT_MS = 10_000;
 
 /**
  * ปุ่มเช็ค Flash ทีละกรงในหน้ารอบรถ — เฉพาะใบที่คันนี้ยิงลงกรงนั้น (cageId null = ใบที่ไม่ได้ลงกรง)
@@ -221,9 +221,9 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
     }
 
     // 2) BigSeller อัปเดตช้ากว่า Flash (Flash รับแล้วแต่ BigSeller ยังรอรับสินค้าได้หลายนาที)
-    //    เหลือไม่กี่ชิ้น → ถาม Flash เฉพาะชิ้นพวกนี้ (≤ 30 ชิ้น = 1 รอบ ไม่ทำให้โดนจำกัด) · Flash พักอยู่ = ข้าม
-    if (pending.length && pending.length <= CAGE_FLASH_MAX && !flashWebCooldown()) {
-      const flash = refreshFlashStatuses({ parcelIds: pending }, { force: true });
+    //    → ถาม Flash เฉพาะชิ้นที่ยังไม่ยืนยัน (ไม่เกิน CAGE_FLASH_MAX ชิ้น · เกินกดซ้ำได้) · Flash พักอยู่ = ข้าม
+    if (pending.length && !flashWebCooldown()) {
+      const flash = refreshFlashStatuses({ parcelIds: pending.slice(0, CAGE_FLASH_MAX) }, { force: true });
       const fr = await within(flash, CAGE_FLASH_WAIT_MS);
       if (!fr) after(flash.then(syncSheets).catch(() => {}));
       else {

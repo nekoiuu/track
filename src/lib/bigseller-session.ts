@@ -55,8 +55,18 @@ export async function getSession() {
   return s;
 }
 
+/**
+ * เครื่อง dev (npm run dev) ใช้ DB และ cookie ชุดเดียวกับระบบจริง — ยิง BigSeller จากเครื่องนี้ = cookie ระบบจริงหลุด
+ * (BigSeller หมุน cookie ทุก request ยิงจากสองที่พร้อมกัน session ชนกันตาย · เจอจริง 2 ธ.ค. 2026)
+ * → ไม่ยิง BigSeller นอก production · ต้องการทดสอบจริง ๆ ใส่ BIGSELLER_ALLOW_LOCAL=1
+ */
+export const bigSellerBlockedHere = () => process.env.NODE_ENV !== "production" && process.env.BIGSELLER_ALLOW_LOCAL?.trim() !== "1";
+
 /** โหลด bigseller-api พร้อม cookie ล่าสุดจาก DB */
 export async function loadApi() {
+  if (bigSellerBlockedHere()) {
+    throw Object.assign(new Error("เครื่อง dev ไม่ยิง BigSeller (กัน cookie ระบบจริงหลุด) — ใส่ BIGSELLER_ALLOW_LOCAL=1 ถ้าจำเป็น"), { kind: "local" });
+  }
   const api = await importApi();
   const s = await getSession();
   if (s && s.cookie !== api.getCookie()) api.setCookie(s.cookie);
@@ -110,6 +120,7 @@ export const KEEPALIVE_MINUTES = Number(process.env.BIGSELLER_KEEPALIVE_MINUTES 
  * → วันละไม่เกิน 96 ครั้ง (ทุก 15 นาที) และไม่ยิงซ้ำด้วย cookie ที่ตายแล้ว
  */
 export async function keepAlive({ force = false, minutes = KEEPALIVE_MINUTES } = {}) {
+  if (bigSellerBlockedHere()) return { ran: false, reason: "เครื่อง dev ไม่ยิง BigSeller" };
   const api = await loadApi();
   const s = await getSession();
   if (!s?.cookie) return { ran: false, reason: "ยังไม่มี cookie" };

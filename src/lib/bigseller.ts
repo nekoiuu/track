@@ -1,7 +1,7 @@
 import "server-only";
 import { db } from "./db";
 import { linkPendingPickupManifests } from "./manifests";
-import { coolingDown, getSession, loadApi, recordResult } from "./bigseller-session";
+import { bigSellerBlockedHere, coolingDown, getSession, loadApi, recordResult } from "./bigseller-session";
 import type { ParcelStatus } from "@/generated/prisma/enums";
 import type { ParcelItem } from "./products";
 import { awaitingReturn } from "./tracking";
@@ -16,6 +16,7 @@ export const hasCookie = async () => Boolean((await getSession().catch(() => nul
 
 /** มี cookie และยังไม่โดน auth error — ใช้ตัดสินว่าควรยิงอัตโนมัติไหม */
 export async function canCallBigSeller() {
+  if (bigSellerBlockedHere()) return false;
   const s = await getSession().catch(() => null);
   // โดนจำกัดการยิง → ทุกอย่างพักพร้อมกัน 10 นาที (เช็คยกเลิก/ดึงสินค้า/ดึงสถานะ) ไม่ต่างคนต่างยิงซ้ำจนโดนบล็อก
   return Boolean(s?.cookie) && s!.deadCookie !== s!.cookie && !coolingDown(s);
@@ -44,8 +45,9 @@ type ManifestRow = {
 /** ห่อการ sync ให้บันทึก SyncRun ทุกครั้ง สำเร็จหรือพังก็ตาม */
 async function track<T extends { count: number; message: string }>(kind: string, fn: (api: Api) => Promise<T>) {
   const run = await db.syncRun.create({ data: { kind } });
-  const api = await loadApi();
+  let api: Api | null = null;
   try {
+    api = await loadApi();
     const res = await fn(api);
     await recordResult(api);
     await db.syncRun.update({
@@ -56,7 +58,7 @@ async function track<T extends { count: number; message: string }>(kind: string,
   } catch (e) {
     const err = e as Error & { kind?: string };
     const message = err.message?.slice(0, 2000) ?? String(e);
-    if (err.kind) await recordResult(api, err);   // error ของ BigSeller เท่านั้น (ไม่นับ DB พัง)
+    if (err.kind && api) await recordResult(api, err); // error ของ BigSeller เท่านั้น (ไม่นับ DB พัง / เครื่อง dev)
     await db.syncRun.update({
       where: { id: run.id },
       data: { ok: false, finishedAt: new Date(), errorKind: err.kind ?? "unknown", message },
@@ -633,6 +635,7 @@ export const ERROR_HINT: Record<string, string> = {
   permission: "บัญชีนี้ไม่มีสิทธิ์เมนูนั้น — ให้ admin เปิดสิทธิ์ (cookie ยังใช้ได้)",
   "rate-limit": "ยิงถี่เกิน — รอสักครู่แล้วลองใหม่",
   network: "ต่อ BigSeller ไม่ได้ — เช็คอินเทอร์เน็ต",
+  local: "เครื่อง dev ไม่ยิง BigSeller (กัน cookie ระบบจริงหลุด) — ใช้งานจริงบนเว็บที่ deploy แล้ว",
 };
 
 /** เลขต่อ 1 request ของ wave-packages (ทดสอบ 300 เลข ได้ครบใน request เดียว) */

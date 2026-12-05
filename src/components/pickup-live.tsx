@@ -388,7 +388,7 @@ function FlashLine({ f }: { f: NonNullable<CageInfo["flash"]> }) {
 }
 
 /**
- * ปุ่มเช็ค Flash ของกรงนี้ — มีชิ้นที่ยังไม่เช็ค = เช็คเฉพาะกลุ่มนั้น (เร็ว) · ไม่มีแล้ว = เช็คทั้งกรงใหม่
+ * ปุ่มเช็คสถานะของกรงนี้ — BigSeller เป็นหลัก · Flash เฉพาะไม่กี่ชิ้นที่ BigSeller ยังไม่ขยับ (runCageFlash)
  * ปุ่มเดียว นิ้วโป้งกดได้ง่ายบนมือถือ
  */
 function CageFlashButton({ pickupId, cageId, unchecked }: { pickupId: string; cageId: string; unchecked: number }) {
@@ -409,18 +409,18 @@ function CageFlashButton({ pickupId, cageId, unchecked }: { pickupId: string; ca
       onClick={check}
     >
       {pending ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
-      {pending ? "กำลังเช็ค…" : unchecked > 0 ? `เช็ค Flash (${unchecked})` : "เช็ค Flash"}
+      {pending ? "กำลังเช็ค…" : unchecked > 0 ? `เช็คสถานะ (${unchecked})` : "เช็คสถานะ"}
     </Button>
   );
 }
 
-/** ชิ้นที่ Flash ยังไม่รับ — เลขตัวใหญ่ ให้หาบนกล่องในกรง */
+/** ชิ้นที่ยังไม่ยืนยันว่ารถรับ (Flash / BigSeller) — เลขตัวใหญ่ ให้หาบนกล่องในกรง */
 function MissingInCage({ items }: { items: string[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? items : items.slice(0, CANCELLED_PREVIEW);
   return (
     <div className="mb-2 rounded-xl bg-error-soft px-3 py-2">
-      <p className="text-sm font-semibold text-error-deep">Flash ยังไม่รับ {items.length} ชิ้น — หาในกรงนี้</p>
+      <p className="text-sm font-semibold text-error-deep">ยังไม่รับ {items.length} ชิ้น — หาในกรงนี้</p>
       <ul className="mt-1 flex flex-col gap-0.5">
         {shown.map((t) => (
           <li key={t} className="font-mono text-base font-semibold tracking-tight text-ink">
@@ -568,7 +568,9 @@ function CageCard({
             }}
             autoFocus
             maxLength={12}
-            autoCapitalize="characters"
+            // เลขกรงจริงเป็นตัวเลข — มือถือขึ้นแป้นตัวเลขใหญ่ พิมพ์เร็ว
+            inputMode="numeric"
+            enterKeyHint="done"
             placeholder={`ตอนนี้ ${cageTitle(cage.label)} · พิมพ์เลขใหม่ เช่น 33`}
             className="h-12 text-base"
           />

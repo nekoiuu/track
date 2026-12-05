@@ -164,14 +164,17 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
         .flatMap((pm) => pm.manifest?.parcels ?? [])
         .filter((p) => isFlashParcel(p) && !isCancelled(p));
       if (!flash.length) return [];
+      // ขนหมดแล้ว = ทุกชิ้นควรขึ้นรถแล้ว → ชิ้นที่ยังไม่ยืนยันโชว์เป็นรายการให้หาเลย (ไม่ต้องรอ Flash เช็คก่อน
+      // — ปุ่มเช็คสถานะถาม BigSeller เป็นหลัก ชิ้นพวกนี้มักยังไม่เคยถาม Flash) · ยังขนอยู่ = เฉพาะที่ Flash เช็คแล้วไม่พบ
+      const checked = (p: (typeof flash)[number]) => Boolean(p.flashFetchedAt || cage.doneAt);
       return [
         [
           cage.id,
           {
             total: flash.length,
-            unchecked: flash.filter((p) => !p.flashFetchedAt && !pickedUp(p)).length,
+            unchecked: flash.filter((p) => !checked(p) && !pickedUp(p)).length,
             received: flash.filter(pickedUp).length,
-            missing: flash.filter((p) => p.flashFetchedAt && !pickedUp(p)).map((p) => p.trackingNo),
+            missing: flash.filter((p) => checked(p) && !pickedUp(p)).map((p) => p.trackingNo),
           },
         ] as const,
       ];

@@ -7,6 +7,11 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (process.env.NEXT_PHASE === "phase-production-build") return;
+  // เครื่อง dev ใช้ DB/cookie ชุดเดียวกับระบบจริง — ตัวตั้งเวลาทำงานเฉพาะบนเซิร์ฟเวอร์จริง (ดู bigSellerBlockedHere)
+  if (process.env.NODE_ENV !== "production" && process.env.BIGSELLER_ALLOW_LOCAL?.trim() !== "1") {
+    console.log("[timers] เครื่อง dev — ไม่เปิดตัวตั้งเวลา (keep-alive / ตามยกเลิก / Sheets ประจำวัน)");
+    return;
+  }
 
   const g = globalThis as unknown as { __bigsellerKeepAlive?: boolean };
   if (g.__bigsellerKeepAlive) return; // dev hot-reload เรียกซ้ำได้
