@@ -515,7 +515,8 @@ function CageCard({
           type="button"
           disabled={!editable || cage.id === "new"}
           onClick={() => {
-            setNameDraft(cage.label);
+            // เปิดมาช่องว่าง พิมพ์เลขใหม่ได้เลย ไม่ต้องลบชื่อเดิม (เลท16 → พิมพ์ 33 = กรง 33)
+            setNameDraft("");
             setRenaming((v) => !v);
           }}
           aria-label={`เปลี่ยนชื่อ${cageTitle(cage.label)}`}
@@ -568,7 +569,7 @@ function CageCard({
             autoFocus
             maxLength={12}
             autoCapitalize="characters"
-            placeholder="ชื่อกรง เช่น 1, A, กรงแดง"
+            placeholder={`ตอนนี้ ${cageTitle(cage.label)} · พิมพ์เลขใหม่ เช่น 33`}
             className="h-12 text-base"
           />
           <Button type="button" className="h-12 px-5" disabled={pending || !nameDraft.trim()} onClick={saveName}>
