@@ -77,4 +77,4 @@ export function CopyTrackingsButton({
       {compact ? "คัดลอก" : "คัดลอกเลขแทร็คกิ้ง"}
     </Button>
   );
-}
+}  
