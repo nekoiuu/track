@@ -28,7 +28,7 @@ export async function canCallBigSeller() {
  */
 export async function refreshManifestsIfStale() {
   if (!(await canCallBigSeller())) return { ran: false as const };
-  return { ran: true as const, ...(await syncManifests()) };
+  return { ran: true as const, ...(await syncManifests({ background: true })) };
 }
 
 type Api = Awaited<ReturnType<typeof loadApi>>;
@@ -73,25 +73,68 @@ async function track<T extends { count: number; message: string }>(kind: string,
 const RECENT_PAGE_SIZE = 500;
 /** จำรายการใบจาก BigSeller ไว้กี่ ms (ไม่เก็บลง DB) */
 const ROWS_TTL_MS = 60_000;
-const g = globalThis as unknown as { __bsManifestRows?: { at: number; rows: ManifestRow[] } };
+const g = globalThis as unknown as {
+  __bsManifestRows?: { at: number; rows: ManifestRow[] };
+  __bsManifestLoading?: ReturnType<typeof loadRows>;
+  __bsStoreChain?: Promise<unknown>;
+  __bsTrackings?: Map<string, Promise<TrackingFetch>>;
+};
 
-/**
- * หาใบนำจ่ายจาก BigSeller ให้เลขที่จดค้างไว้ (PickupManifest ที่ยังไม่มีใบ)
- * เก็บลง DB เฉพาะใบที่ขึ้นรถ (จับคู่ได้) — ใบอื่นไม่เก็บ · ไม่ใช่ทุกใบที่ BigSeller มี
- * ปกติเอาแค่หน้าล่าสุด (1 request) · all = ทุกใบ (หลาย request ใช้เมื่อจำเป็นจริง ๆ) · fresh = ไม่ใช้ที่จำไว้
- */
-export function syncManifests({ all = false, fresh = false }: { all?: boolean; fresh?: boolean } = {}) {
-  const cached = g.__bsManifestRows;
-  if (!all && !fresh && cached && Date.now() - cached.at < ROWS_TTL_MS) {
-    return storeOnTruck(cached.rows).then((r) => ({ ok: true as const, ...r }));
-  }
+/** ดึงรายการใบจาก BigSeller (ไม่แตะ DB นอกจาก SyncRun) */
+function loadRows(all: boolean) {
   return track("manifests", async (api) => {
     const { rows } = (
       all ? await api.listManifestsAll({ quiet: true }) : await api.listManifests({ pageSize: RECENT_PAGE_SIZE })
     ) as { rows: ManifestRow[] };
     if (!all) g.__bsManifestRows = { at: Date.now(), rows };
-    return storeOnTruck(rows);
+    return { count: rows.length, message: `BigSeller ${rows.length} ใบ`, rows };
   });
+}
+
+/** หลายคนยิงใบพร้อมกัน → ดึงรายการใบครั้งเดียว คนที่มาระหว่างนั้นรอผลเดียวกัน (พังก็พังด้วยกัน ไม่ยิงซ้ำ) */
+function loadRecentRows() {
+  return (g.__bsManifestLoading ??= loadRows(false).finally(() => {
+    g.__bsManifestLoading = undefined;
+  }));
+}
+
+/** ทีละคน — จับคู่พร้อมกันแล้วคนหนึ่งอาจลบใบที่อีกคนเพิ่งสร้าง (ยังไม่ทันผูกกับรถ) */
+function storeInTurn<T>(fn: () => Promise<T>): Promise<T> {
+  const run = (g.__bsStoreChain ?? Promise.resolve()).then(fn);
+  g.__bsStoreChain = run.catch(() => {});
+  return run;
+}
+
+/**
+ * หาใบนำจ่ายจาก BigSeller ให้เลขที่จดค้างไว้ (PickupManifest ที่ยังไม่มีใบ)
+ * เก็บลง DB เฉพาะใบที่ขึ้นรถ (จับคู่ได้) — ใบอื่นไม่เก็บ · ไม่ใช่ทุกใบที่ BigSeller มี
+ * ปกติเอาแค่หน้าล่าสุด (1 request) · all = ทุกใบ (หลาย request ใช้เมื่อจำเป็นจริง ๆ) · fresh = ไม่ใช้ที่จำไว้
+ * background = ไม่รอดึงเลขแทร็คของใบที่จับคู่ได้
+ */
+export async function syncManifests({ all = false, fresh = false, background = false }: { all?: boolean; fresh?: boolean; background?: boolean } = {}) {
+  const cached = g.__bsManifestRows;
+  let rows: ManifestRow[];
+  if (!all && !fresh && cached && Date.now() - cached.at < ROWS_TTL_MS) rows = cached.rows;
+  else {
+    const r = await (all ? loadRows(true) : loadRecentRows());
+    if (!r.ok) return r;
+    rows = r.rows;
+  }
+  let link: Awaited<ReturnType<typeof storeOnTruck>>;
+  try {
+    link = await storeInTurn(() => storeOnTruck(rows));
+  } catch (e) {
+    console.error("[manifests] จับคู่ใบไม่สำเร็จ:", e);
+    return { ok: false as const, count: 0, message: "ทำรายการไม่สำเร็จ — ลองใหม่อีกครั้ง", errorKind: "unknown" };
+  }
+  // ใบที่เพิ่งจับคู่กับเลขที่จด → ดึงเลขแทร็คกิ้งต่อเลย (ใบละ 1 request)
+  const trackings = async () => {
+    for (const id of link.manifestIds) await fetchManifestTrackings(id);
+  };
+  // background = คนยิงใบรอเฉพาะใบของตัวเอง (addPickupManifest ดึงต่อเอง) ไม่ต้องรอใบของคนอื่น
+  if (background) void trackings().catch((e) => console.warn("[trackings] ดึงเลขแทร็คไม่สำเร็จ:", e));
+  else await trackings();
+  return { ok: true as const, count: link.linked, message: `BigSeller ${rows.length} ใบ · จับคู่ manifest ที่จด ${link.linked}/${link.pending}` };
 }
 
 /** จากรายการใบของ BigSeller → สร้างเฉพาะใบที่ตรงกับเลขที่จดค้าง → จับคู่ → ใบที่จับคู่ไม่ได้ลบทิ้ง */
@@ -108,30 +151,25 @@ async function storeOnTruck(rows: ManifestRow[]) {
   const candidates = [...byNo.keys()];
 
   const now = new Date();
-  const created = candidates.length
-    ? await db.manifest.createMany({
-        data: [...byNo].map(([no, r]) => ({
-          manifestNo: no,
-          last4: no.slice(-4),
-          logisticsName: r.logisticsName ?? null,
-          printedAt: r.printTime ? new Date(Number(r.printTime)) : null,
-          bigsellerInfo: r.manifestInfomation != null ? String(r.manifestInfomation) : null,
-          parcelCount: Number.isInteger(Number(r.manifestInfomation)) ? Number(r.manifestInfomation) : null,
-          syncedAt: now,
-        })),
-        skipDuplicates: true,
-      })
-    : { count: 0 };
+  if (candidates.length) {
+    await db.manifest.createMany({
+      data: [...byNo].map(([no, r]) => ({
+        manifestNo: no,
+        last4: no.slice(-4),
+        logisticsName: r.logisticsName ?? null,
+        printedAt: r.printTime ? new Date(Number(r.printTime)) : null,
+        bigsellerInfo: r.manifestInfomation != null ? String(r.manifestInfomation) : null,
+        parcelCount: Number.isInteger(Number(r.manifestInfomation)) ? Number(r.manifestInfomation) : null,
+        syncedAt: now,
+      })),
+      skipDuplicates: true,
+    });
+  }
 
   const link = await linkPendingPickupManifests();
   // ใบที่ไม่มีรถรับ (เลขท้ายซ้ำแต่คนละวัน ฯลฯ) → ไม่เก็บ
   if (candidates.length) await db.manifest.deleteMany({ where: { manifestNo: { in: candidates }, pickups: { none: {} } } });
-  // ใบที่เพิ่งจับคู่กับเลขที่จด → ดึงเลขแทร็คกิ้งต่อเลย (ใบละ 1 request)
-  for (const manifestId of link.manifestIds) await fetchManifestTrackings(manifestId);
-  return {
-    count: link.linked,
-    message: `BigSeller ${rows.length} ใบ · จับคู่ manifest ที่จด ${link.linked}/${link.pending}${created.count ? "" : ""}`,
-  };
+  return link;
 }
 
 export type TrackingFetch = {
@@ -149,7 +187,17 @@ export type TrackingFetch = {
  * เลขแทร็คกิ้งทั้งใบ (1 request ต่อใบ) — เก็บลง DB แล้วครั้งหน้าไม่ยิงซ้ำ
  * force = ดึงใหม่แม้เคยดึงแล้ว (ปุ่มในหน้าใบนำจ่าย)
  */
-export async function fetchManifestTrackings(manifestId: string, { force = false } = {}): Promise<TrackingFetch> {
+export function fetchManifestTrackings(manifestId: string, { force = false } = {}): Promise<TrackingFetch> {
+  // ใบเดียวกันกำลังดึงอยู่ → รอผลเดียวกัน ไม่ยิงซ้ำ
+  const running = (g.__bsTrackings ??= new Map());
+  const same = running.get(manifestId);
+  if (same) return same;
+  const run = loadTrackings(manifestId, force).finally(() => running.delete(manifestId));
+  running.set(manifestId, run);
+  return run;
+}
+
+async function loadTrackings(manifestId: string, force: boolean): Promise<TrackingFetch> {
   const m = await db.manifest.findUniqueOrThrow({ where: { id: manifestId } });
   const duplicatesOf = async () =>
     (

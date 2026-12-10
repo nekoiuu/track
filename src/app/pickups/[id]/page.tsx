@@ -33,6 +33,7 @@ import { dailyTabName } from "@/lib/sheets-columns";
 import { CollapseAllButton } from "@/components/fold";
 import { ParcelEditButton } from "@/components/parcel-edit";
 import { BS_ROW, countByShipping, countByStatus, searchKey, shipKey, statusKey, bsTone, takenOf } from "@/lib/shipping";
+import { groupByPlatform } from "@/lib/platform";
 import { FLASH_PILL, flashLabel, flashTone, isFlashParcel, pickedUp } from "@/lib/flash-state";
 import { BS_CANCELLED_STATES } from "@/lib/tracking";
 import { goodsSummaryByManifest } from "@/lib/goods";
@@ -181,6 +182,19 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
     }),
   );
 
+  // แยกแพลตฟอร์มในแต่ละกรง — ใบเดียวปนกันได้ (พิมพ์รวมมาจาก BigSeller)
+  const platformsByCage = new Map(
+    pickup.cages.map(({ cage }) => [
+      cage.id,
+      groupByPlatform(
+        pickup.manifests
+          .filter((pm) => pm.cageId === cage.id)
+          .flatMap((pm) => pm.manifest?.parcels ?? [])
+          .filter((p) => !isCancelled(p)),
+      ),
+    ]),
+  );
+
   const info: [string, ReactNode][] = [
     ["ขนส่ง", pickup.carrier ?? "—"],
     ["คนขับ", pickup.driverName ?? pickup.vehicle?.driverName ?? "—"],
@@ -290,6 +304,7 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
                 cancelled: cancelledByCage.get(c.cage.id) ?? [],
                 done: c.cage.doneAt ? { by: c.cage.doneBy, at: fmtTime(c.cage.doneAt) } : null,
                 flash: flashByCage.get(c.cage.id) ?? null,
+                platforms: platformsByCage.get(c.cage.id) ?? [],
               }))}
               cancelledCount={cancelledCount}
               goodsCount={goodsCount}

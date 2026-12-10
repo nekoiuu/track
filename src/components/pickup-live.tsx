@@ -27,6 +27,7 @@ import {
   type FormState,
 } from "@/app/actions/pickups";
 import { runCageFlash } from "@/app/actions/manifests";
+import { PLATFORMS, type Platform, type PlatformGroup } from "@/lib/platform";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -94,6 +95,8 @@ export type CageInfo = {
    * missing = เช็คแล้วแต่ Flash ยังไม่รับ (ขาด → หาในกรง)
    */
   flash?: { total: number; received: number; unchecked: number; missing: string[] } | null;
+  /** ของในกรงแยกตามแพลตฟอร์ม (มากก่อน ไม่นับที่ยกเลิก) */
+  platforms?: PlatformGroup[];
 };
 
 /** เช็คยกเลิกทุกเท่านี้ (server ล็อกรอบไว้ — หลายเครื่องเปิดพร้อมกันก็ยิง BigSeller แค่ 1 รอบ) */
@@ -414,6 +417,53 @@ function CageFlashButton({ pickupId, cageId, unchecked }: { pickupId: string; ca
   );
 }
 
+const PLATFORM_LABEL = Object.fromEntries(PLATFORMS.map((p) => [p.key, p.label])) as Record<Platform, string>;
+const PLATFORM_STYLE: Record<Platform, string> = {
+  tiktok: "bg-ink text-white",
+  shopee: "bg-[#ee4d2d] text-white",
+  lazada: "bg-[#0f146d] text-white",
+  other: "bg-canvas-soft-2 text-body ring-1 ring-inset ring-hairline",
+};
+
+/** แพลตฟอร์มในกรง — กลุ่มที่ปนมา (ไม่ใช่กลุ่มใหญ่สุด) แตะดูเลขพัสดุได้ */
+function PlatformLine({ groups }: { groups: PlatformGroup[] }) {
+  const [openKey, setOpenKey] = useState<Platform | null>(null);
+  const open = groups.find((x) => x.key === openKey && x.items.length > 0);
+  return (
+    <div className="mb-2">
+      <div className="flex flex-wrap gap-1.5">
+        {groups.map((x) => {
+          const text = `${PLATFORM_LABEL[x.key]} ${x.count}`;
+          const style = cn("inline-flex h-8 items-center rounded-full px-3 text-xs font-semibold", PLATFORM_STYLE[x.key]);
+          if (!x.items.length) return <span key={x.key} className={style}>{text}</span>;
+          return (
+            <button
+              key={x.key}
+              type="button"
+              aria-expanded={openKey === x.key}
+              onClick={() => setOpenKey((k) => (k === x.key ? null : x.key))}
+              className={cn(style, "gap-1", openKey === x.key && "ring-2 ring-ink ring-offset-2")}
+            >
+              {text}
+              <span aria-hidden>{openKey === x.key ? "▴" : "▾"}</span>
+            </button>
+          );
+        })}
+      </div>
+      {open && (
+        <ul className="mt-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-xl bg-muted px-3 py-2">
+          {open.items.map((p) => (
+            <li key={p.trackingNo} className="flex min-w-0 items-baseline gap-2">
+              <span className="font-mono text-base font-semibold tracking-tight text-ink">{p.trackingNo}</span>
+              {p.shippingMethod && <span className="truncate text-xs text-mute">{p.shippingMethod}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** ชิ้นที่ยังไม่ยืนยันว่ารถรับ (Flash / BigSeller) — เลขตัวใหญ่ ให้หาบนกล่องในกรง */
 function MissingInCage({ items }: { items: string[] }) {
   const [all, setAll] = useState(false);
@@ -552,6 +602,7 @@ function CageCard({
         {cage.flash && cage.id !== "new" && <CageFlashButton pickupId={pickupId} cageId={cage.id} unchecked={cage.flash.unchecked} />}
       </header>
 
+      {cage.platforms && cage.platforms.length > 0 && <PlatformLine groups={cage.platforms} />}
       {cage.cancelled && cage.cancelled.length > 0 && <CancelledInCage items={cage.cancelled} />}
       {cage.flash && cage.flash.missing.length > 0 && <MissingInCage items={cage.flash.missing} />}
 
