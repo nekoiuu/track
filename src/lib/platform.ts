@@ -9,7 +9,7 @@ export const PLATFORMS: { key: Platform; label: string }[] = [
   { key: "tiktok", label: "TikTok" },
   { key: "shopee", label: "Shopee" },
   { key: "lazada", label: "Lazada" },
-  { key: "other", label: "ไม่รู้แพลตฟอร์ม" },
+  { key: "other", label: "อื่น ๆ" },
 ];
 
 export function platformOf(p: { orderNo?: string | null }): Platform {

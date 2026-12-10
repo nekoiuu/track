@@ -453,9 +453,9 @@ function PlatformLine({ groups }: { groups: PlatformGroup[] }) {
       {open && (
         <ul className="mt-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-xl bg-muted px-3 py-2">
           {open.items.map((p) => (
-            <li key={p.trackingNo} className="flex min-w-0 items-baseline gap-2">
-              <span className="font-mono text-base font-semibold tracking-tight text-ink">{p.trackingNo}</span>
-              {p.shippingMethod && <span className="truncate text-xs text-mute">{p.shippingMethod}</span>}
+            <li key={p.trackingNo} className="min-w-0 py-0.5">
+              <p className="font-mono text-base leading-tight break-all font-semibold tracking-tight text-ink">{p.trackingNo}</p>
+              {p.shippingMethod && <p className="truncate text-xs text-mute">{p.shippingMethod}</p>}
             </li>
           ))}
         </ul>
