@@ -2,25 +2,19 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { RefreshCwIcon } from "lucide-react";
 import { cn } from "cn";
-import type { FlashRoundState } from "@/app/actions/manifests";
 import type { SheetsUpdateState } from "@/app/actions/sheets";
 import { CARRIER_FAMILIES, FLASH_PILL, TONE_LABEL, type CarrierFamily, type FlashTone } from "@/lib/flash-state";
-import { Button } from "@/components/ui/button";
-import { FlashRunningBar, useFlashRounds } from "./flash-rounds";
 import { ChunkedSheetsButton } from "./sheets-update-button";
 
 /**
  * แผงสถานะพัสดุทั้งวันในหน้ารอบรถ
  * - ชิปนับจำนวน กดเลือกกลุ่มที่จะส่ง Sheets (ไม่เลือก = ทุกชิ้น)
- * - ดึงสถานะ Flash ทีละรอบ (~400 ชิ้น) พักระหว่างรอบตามที่ server บอก — กันโดน Flash บล็อก · กดหยุดได้
  * - ส่ง Sheets ทีละคัน (เคยส่ง = อัปเดตแถวเดิม)
  */
 export function PickupsStatusPanel({
   tones,
   sheets,
-  refresh,
   exportRows,
   ship,
   shipCounts,
@@ -34,25 +28,15 @@ export function PickupsStatusPanel({
   /** ลิงก์ของแต่ละตัวกรอง (all / flash / spx / other) */
   shipHrefs: Record<string, string>;
   sheets: boolean;
-  /** refreshPickupsFlash ที่ bind รายการรถแล้ว — (before, tones) */
-  refresh: (before: number, tones: FlashTone[] | null) => Promise<FlashRoundState>;
   /** exportPickupsToSheets ที่ bind รายการรถ + ขนส่งแล้ว — (tones, from) */
   exportRows: (tones: FlashTone[] | null, from?: number) => Promise<SheetsUpdateState>;
 }) {
   const [picked, setPicked] = useState<FlashTone[]>([]);
-  const rounds = useFlashRounds();
-  const running = rounds.running;
   const total = tones.reduce((n, [, c]) => n + c, 0);
   const pickedCount = picked.length ? tones.filter(([t]) => picked.includes(t)).reduce((n, [, c]) => n + c, 0) : total;
 
   const shipLabel = ship === "all" ? "ทุกขนส่ง" : CARRIER_FAMILIES.find((f) => f.key === ship)!.label;
   const toggle = (t: FlashTone) => setPicked((p) => (p.includes(t) ? p.filter((x) => x !== t) : [...p, t]));
-
-  /**
-   * วนดึง Flash จนครบ — before = 0 เฉพาะที่ยังไม่เคยเช็ค · เวลา = ดึงใหม่ทุกชิ้นที่เช็คก่อนเวลานี้
-   * tones = เฉพาะกลุ่มสถานะที่เลือก (เช่น "กำลังส่ง" — อยากรู้ว่าขยับหรือยัง)
-   */
-  const pull = (label: string, before: number, tones: FlashTone[] | null = null) => rounds.pull(label, () => refresh(before, tones));
 
   return (
     <div className="mb-4 grid gap-3 rounded-2xl border bg-card p-3 sm:p-4">
@@ -107,31 +91,6 @@ export function PickupsStatusPanel({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {running ? (
-          <FlashRunningBar running={running} onStop={rounds.stop} />
-        ) : (
-          <>
-            {/* เลือกชิปแล้ว → เช็คใหม่เฉพาะกลุ่มนั้น */}
-            {picked.length > 0 && (
-              <Button type="button" onClick={() => pull(`เช็ค ${picked.map((t) => TONE_LABEL[t]).join(", ")}`, Date.now(), picked)}>
-                <RefreshCwIcon /> เช็คสถานะที่เลือก ({pickedCount})
-              </Button>
-            )}
-            {/* ปุ่มถาม Flash — เฉพาะตอนดู Flash / ทั้งหมด (ขนส่งอื่นถาม Flash ไม่ได้) */}
-            {(ship === "flash" || ship === "all") && (
-              <>
-                <Button type="button" variant="outline" onClick={() => pull("ดึงสถานะที่ยังไม่มี", 0)}>
-                  <RefreshCwIcon /> ดึงสถานะที่ยังไม่มี
-                </Button>
-                <Button type="button" variant="ghost" onClick={() => pull("ดึงใหม่ทั้งหมด", Date.now())}>
-                  ดึงใหม่ทั้งหมด
-                </Button>
-              </>
-            )}
-            {ship === "spx" && <span className="text-sm text-mute">SPX ใช้สถานะจาก BigSeller</span>}
-            {ship === "other" && <span className="text-sm text-mute">ขนส่งอื่นใช้สถานะจาก BigSeller</span>}
-          </>
-        )}
         {sheets && (
           <span className="ml-auto">
             <ChunkedSheetsButton
@@ -146,7 +105,7 @@ export function PickupsStatusPanel({
         )}
       </div>
       <p className="text-xs text-mute">
-        กดชิปเพื่อเลือกกลุ่ม → เช็คกับ Flash ใหม่เฉพาะกลุ่มนั้น หรือส่งเฉพาะกลุ่มนั้นไป Sheets · ดึงสถานะจาก Flash ได้ ~400 ชิ้นต่อนาที (เกินแล้ว Flash บล็อก) — เปิดหน้านี้ค้างไว้จนเสร็จ · ขนส่งอื่น (SPX, J&T) ใช้สถานะ BigSeller
+        กดชิปเพื่อเลือกส่งเฉพาะกลุ่มนั้นไป Sheets
       </p>
     </div>
   );

@@ -8,7 +8,7 @@ import { fmtDateTime, fmtDuration, fmtTime, fmtWeight } from "@/lib/format";
 import { totalWeight } from "@/lib/products";
 import { currentManifestPrefix } from "@/lib/manifests";
 import { deletePickup, refetchPickupManifests } from "@/app/actions/pickups";
-import { runPickupStatusSync, runPickupUncheckedFlash, runPickupWeight } from "@/app/actions/manifests";
+import { runPickupWeight } from "@/app/actions/manifests";
 import { hasCookie } from "@/lib/bigseller";
 import { ConfirmButton, PrintButton, SyncButton } from "@/components/client-actions";
 import {
@@ -34,7 +34,7 @@ import { CollapseAllButton } from "@/components/fold";
 import { ParcelEditButton } from "@/components/parcel-edit";
 import { BS_ROW, countByShipping, countByStatus, searchKey, shipKey, statusKey, bsTone, takenOf } from "@/lib/shipping";
 import { groupByPlatform } from "@/lib/platform";
-import { FLASH_PILL, flashLabel, flashTone, isFlashParcel, pickedUp } from "@/lib/flash-state";
+import { FLASH_PILL, flashLabel, flashTone, bsShipped, cageParcels, isCageParcel, isFlashParcel, pickedUp } from "@/lib/flash-state";
 import { BS_CANCELLED_STATES } from "@/lib/tracking";
 import { goodsSummaryByManifest } from "@/lib/goods";
 import { plateVT } from "@/components/pickup-cards";
@@ -120,17 +120,17 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
   const sheetTab = dailyTabName(pickup.arrivedAt);
   const allParcels = pickup.manifests.flatMap((pm) => pm.manifest?.parcels ?? []);
   // ออเดอร์ที่ยกเลิกในแต่ละกรง — ให้เจ้าหน้าที่หยิบออกก่อนขึ้นรถ (หน้างานเช็ค BigSeller ให้เองทุก 60 วิ)
-  // ขนส่งอื่น (SPX ส่งด่วน / ส่งทันที / J&T …) ที่สแกนปนมาในใบ ไม่ได้อยู่ในกรง → ไม่แสดงในกล่องแดงของกรง
+  // ขนส่งอื่น (ส่งด่วน / ส่งทันที / J&T …) ที่สแกนปนมาในใบ ไม่ได้อยู่ในกรง → ไม่แสดงในกล่องแดงของกรง
   const isCancelled = (p: { bsState: string | null }) => p.bsState != null && BS_CANCELLED_STATES.includes(p.bsState);
   const cancelledByCage = new Map<string, { trackingNo: string; orderNo: string | null }[]>();
   for (const pm of pickup.manifests) {
     if (!pm.cageId) continue;
     const list = cancelledByCage.get(pm.cageId) ?? [];
-    for (const p of pm.manifest?.parcels ?? []) if (isCancelled(p) && isFlashParcel(p)) list.push({ trackingNo: p.trackingNo, orderNo: p.orderNo });
+    for (const p of pm.manifest?.parcels ?? []) if (isCancelled(p) && isCageParcel(p)) list.push({ trackingNo: p.trackingNo, orderNo: p.orderNo });
     cancelledByCage.set(pm.cageId, list);
   }
-  // เฉพาะ Flash (ของที่อยู่ในกรงจริง) — ขนส่งอื่นที่สแกนปนมา (SPX ส่งด่วน ฯลฯ) ไม่ได้อยู่ในกรง ดูที่หน้ายกเลิกแบบ "ขนส่งอื่น"
-  const cancelledCount = allParcels.filter((p) => isCancelled(p) && isFlashParcel(p)).length;
+  // เฉพาะ Flash / SPX (ของที่อยู่ในกรงจริง) — ขนส่งอื่นที่สแกนปนมา (SPX ส่งด่วน ฯลฯ) ไม่ได้อยู่ในกรง ดูที่หน้ายกเลิกแบบ "ขนส่งอื่น"
+  const cancelledCount = allParcels.filter((p) => isCancelled(p) && isCageParcel(p)).length;
   // ใบนี้เป็นของอะไร (สรุปใน DB ส่งกลับแค่ยอดต่อสินค้า) · ชิ้นที่ได้รายการสินค้าแล้ว = ฐานให้หน้าเว็บรู้ว่าสินค้ามาถึงแล้ว
   const goods = await goodsSummaryByManifest(pickup.manifests.flatMap((pm) => (pm.manifestId ? [pm.manifestId] : [])));
   const goodsCount = allParcels.filter((p) => p.itemsSyncedAt).length;
@@ -152,22 +152,19 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
   const shipGroups = countByShipping(allParcels);
   const bs = typeof sp.bs === "string" ? sp.bs : undefined;
   const cookie = await cookieP;
-  // เช็ค Flash ล่าสุดเมื่อไหร่ (ชิ้นที่เช็คล่าสุด)
-  const flashAt = allParcels.reduce<Date | null>((d, p) => (p.flashFetchedAt && (!d || p.flashFetchedAt > d) ? p.flashFetchedAt : d), null);
-  // ชิ้น Flash ที่ยังไม่เคยเช็คเลย — ปุ่มเช็คเฉพาะกลุ่มนี้ เร็วกว่าเช็คทั้งคัน
-  const unchecked = allParcels.filter((p) => !p.flashFetchedAt && isFlashParcel(p)).length;
-  // สรุป Flash ทีละกรง (โชว์ที่การ์ดกรง) — เช็คแล้ว Flash ยังไม่รับ (ไม่พบ / ยังไม่มีสถานะ) = ขาด ต้องหาในกรงนั้น
+  // สรุปว่ารถรับครบไหม ทีละกรง (โชว์ที่การ์ดกรง · Flash / SPX) — เช็คแล้ว Flash ยังไม่รับ (ไม่พบ / ยังไม่มีสถานะ) = ขาด ต้องหาในกรงนั้น
   // BigSeller "จัดส่งแล้ว" นับว่ารับแล้วด้วย (ตอน Flash บล็อก ถามไม่ได้ ก็ยังยืนยันได้จาก BigSeller)
   const flashByCage = new Map(
     pickup.cages.flatMap(({ cage }) => {
-      const flash = pickup.manifests
-        .filter((pm) => pm.cageId === cage.id)
-        .flatMap((pm) => pm.manifest?.parcels ?? [])
-        .filter((p) => isFlashParcel(p) && !isCancelled(p));
+      const flash = cageParcels(pickup.manifests.filter((pm) => pm.cageId === cage.id).flatMap((pm) => pm.manifest?.parcels ?? [])).filter(
+        (p) => !isCancelled(p),
+      );
       if (!flash.length) return [];
       // ขนหมดแล้ว = ทุกชิ้นควรขึ้นรถแล้ว → ชิ้นที่ยังไม่ยืนยันโชว์เป็นรายการให้หาเลย (ไม่ต้องรอ Flash เช็คก่อน
       // — ปุ่มเช็คสถานะถาม BigSeller เป็นหลัก ชิ้นพวกนี้มักยังไม่เคยถาม Flash) · ยังขนอยู่ = เฉพาะที่ Flash เช็คแล้วไม่พบ
-      const checked = (p: (typeof flash)[number]) => Boolean(p.flashFetchedAt || cage.doneAt);
+      // SPX ไม่มีเว็บให้ถาม — BigSeller บอกว่ารับไปแล้วบางชิ้น = ขนส่งยิงแล้ว ชิ้นที่เหลือคือขาด
+      const othersStarted = flash.some((p) => !isFlashParcel(p) && bsShipped(p));
+      const checked = (p: (typeof flash)[number]) => Boolean(cage.doneAt || (isFlashParcel(p) ? p.flashFetchedAt : othersStarted));
       return [
         [
           cage.id,
@@ -323,8 +320,6 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
               title={`พัสดุ (${total})${hasWeight ? ` · ${fmtWeight(weight.grams)}` : ""}`}
               aside={
                 <div className="flex flex-wrap justify-end gap-2">
-                  {unchecked > 0 && <SyncButton action={runPickupUncheckedFlash.bind(null, pickup.id)} label={`เช็คที่ยังไม่เช็ค (${unchecked})`} />}
-                  <SyncButton action={runPickupStatusSync.bind(null, pickup.id)} label="เช็คสถานะ Flash ทั้งหมด" variant={unchecked > 0 ? "outline" : "default"} />
                   {cookie && <SyncButton action={refetchPickupManifests.bind(null, pickup.id)} label="ดึงเลขแทร็คใหม่" variant="outline" />}
                   {cookie && <SyncButton action={runPickupWeight.bind(null, pickup.id)} label={hasWeight ? "ดูน้ำหนักรวมใหม่" : "ดูน้ำหนักรวม"} variant="outline" />}
                 </div>
@@ -338,7 +333,6 @@ export default async function PickupPage({ params, searchParams }: PageProps<"/p
                 <SendToSheetsButton scope="pickup-parcels" sheetUrl={sheetsUrl()} configured={sheetsConfigured()} pickupId={pickup.id} />
               </div>
               <SelectionBar scope="pickup-parcels" sheets={sheetsConfigured()} pickupId={pickup.id} />
-              <p className="mb-2 text-xs text-mute">{flashAt ? `สถานะจากเว็บ Flash · เช็คล่าสุด ${fmtDateTime(flashAt)}` : "ยังไม่เคยเช็คสถานะกับ Flash — กด “เช็คสถานะ Flash”"}</p>
               <ShippingFilter
                 by="bs"
                 title="สถานะ Flash"

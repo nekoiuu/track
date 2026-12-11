@@ -18,7 +18,6 @@ import { CARRIER_FAMILIES, FLASH_PILL, TONE_LABEL, TONE_ORDER, carrierFamily, pa
 import { sheetsConfigured } from "@/lib/sheets";
 import { exportPickupsToSheets } from "@/app/actions/sheets";
 import { PickupsStatusPanel } from "@/components/pickups-status-panel";
-import { refreshPickupsFlash } from "@/app/actions/manifests";
 
 export const metadata = { title: "รอบรถ" };
 
@@ -107,7 +106,6 @@ export default async function PickupsPage({ searchParams }: PageProps<"/pickups"
             )}
             tones={TONE_ORDER.filter((t) => dayTones.get(t)).map((t) => [t, dayTones.get(t)!])}
             sheets={sheetsConfigured()}
-            refresh={refreshPickupsFlash.bind(null, pickups.map((p) => p.id))}
             exportRows={exportPickupsToSheets.bind(null, pickups.map((p) => p.id), ship)}
           />
         )}

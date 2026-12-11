@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore, useTransition } from "react";
 import { createPortal } from "react-dom";
-import { CopyIcon, FileSpreadsheetIcon, Link2Icon, ListChecksIcon, Loader2Icon, PencilIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { CopyIcon, FileSpreadsheetIcon, Link2Icon, ListChecksIcon, PencilIcon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "cn";
-import { editParcels, runParcelsFlash } from "@/app/actions/manifests";
+import { editParcels } from "@/app/actions/manifests";
 import { exportParcelsToSheets } from "@/app/actions/sheets";
 import type { ParcelStatus } from "@/generated/prisma/enums";
 import { Button } from "@/components/ui/button";
@@ -38,8 +38,6 @@ export function RowCheck({ id, trackingNo }: { id: string; trackingNo: string })
 const boxes = (scope: string) => [...(document.getElementById(scope)?.querySelectorAll<HTMLInputElement>("input[data-select]") ?? [])];
 const picked = (scope: string) => boxes(scope).filter((b) => b.checked);
 
-/** Flash ทีละไม่เกิน 100 ชิ้นต่อครั้ง */
-const FLASH_CHUNK = 100;
 const noop = () => () => {};
 
 export function SelectionBar({
@@ -94,23 +92,6 @@ export function SelectionBar({
     toast.success(`คัดลอก ${list.length} เลขแล้ว`);
   };
 
-  const flash = () =>
-    start(async () => {
-      const list = ids();
-      const t = toast.loading(`กำลังเช็ค Flash ${list.length} ชิ้น…`);
-      let failed = 0;
-      for (let i = 0; i < list.length; i += FLASH_CHUNK) {
-        if (list.length > FLASH_CHUNK) toast.loading(`กำลังเช็ค Flash ${Math.min(i + FLASH_CHUNK, list.length)}/${list.length}…`, { id: t });
-        const r = await runParcelsFlash(list.slice(i, i + FLASH_CHUNK));
-        if (!r?.ok) failed++;
-        if (list.length <= FLASH_CHUNK) {
-          toast[r?.ok ? "success" : "error"](r?.message ?? "เช็คไม่สำเร็จ", { id: t });
-          return;
-        }
-      }
-      toast[failed ? "error" : "success"](failed ? `เช็คเสร็จ แต่มี ${failed} ชุดไม่สำเร็จ` : `เช็ค Flash ${list.length} ชิ้นแล้ว`, { id: t });
-    });
-
   const toSheets = () => {
     const list = ids();
     if (!window.confirm(`ส่ง ${list.length} ชิ้นที่เลือกไป Google Sheets?`)) return;
@@ -125,7 +106,6 @@ export function SelectionBar({
     <div className="no-print fixed inset-x-3 bottom-[calc(var(--tabbar-h)+env(safe-area-inset-bottom)+0.75rem)] z-40 mx-auto max-w-2xl sm:bottom-6 lg:left-[calc(var(--sidebar-w)+1rem)]">
       <div className="flex items-center gap-1.5 overflow-x-auto rounded-2xl bg-navy p-2 pl-4 text-white shadow-float scrollbar-none">
         <span className="mr-auto shrink-0 text-sm font-semibold whitespace-nowrap tabular">เลือก {count}</span>
-        <BarButton onClick={flash} disabled={pending} icon={pending ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />} label="เช็ค Flash" />
         <BarButton onClick={() => setEditing(true)} disabled={pending} icon={<PencilIcon />} label="สถานะ" />
         <BarButton onClick={copy} disabled={pending} icon={<CopyIcon />} label="คัดลอก" />
         {sheets && <BarButton onClick={toSheets} disabled={pending} icon={<FileSpreadsheetIcon />} label="Sheets" />}

@@ -5,7 +5,7 @@ import { fmtDateTime, fmtWeight } from "@/lib/format";
 import { parcelWeight, totalWeight, type ParcelItem } from "@/lib/products";
 import { hasCookie } from "@/lib/bigseller";
 import { Trash2Icon } from "lucide-react";
-import { deleteManifest, runManifestStatusSync, runManifestUncheckedFlash, runManifestWeight, runTrackingFetch } from "@/app/actions/manifests";
+import { deleteManifest, runManifestWeight, runTrackingFetch } from "@/app/actions/manifests";
 import { ConfirmButton, PrintButton, SyncButton } from "@/components/client-actions";
 import { DataTable, Empty, HIDE_SM, Mono, Notice, Page, PageHeader, Panel, ParcelStatusPill, Pill, SectionTitle } from "@/components/kit";
 import { ShippingFilter, TableSearch } from "@/components/shipping-filter";
@@ -16,7 +16,7 @@ import { sheetsConfigured, sheetsUrl } from "@/lib/sheets";
 import { dailyTabName } from "@/lib/sheets-columns";
 import { ParcelEditButton } from "@/components/parcel-edit";
 import { BS_ROW, countByShipping, countByStatus, searchKey, shipKey, statusKey, bsTone } from "@/lib/shipping";
-import { FLASH_PILL, flashLabel, flashTone, isFlashParcel } from "@/lib/flash-state";
+import { FLASH_PILL, flashLabel, flashTone } from "@/lib/flash-state";
 import { TableCell, TableRow } from "@/components/ui/table";
 
 export const metadata = { title: "ใบนำจ่าย" };
@@ -94,20 +94,6 @@ export default async function ManifestPage({ params, searchParams }: PageProps<"
                 action={runTrackingFetch.bind(null, m.id)}
                 label={m.trackingsFetchedAt ? "ดึงเลขแทร็คกิ้งใหม่" : "ดึงเลขแทร็คกิ้ง"}
                 variant="outline"
-              />
-            )}
-            {/* ชิ้น Flash ที่ยังไม่เคยเช็ค — เช็คเฉพาะกลุ่มนี้ เร็วกว่าทั้งใบ */}
-            {m.parcels.some((p) => !p.flashFetchedAt && isFlashParcel(p)) && (
-              <SyncButton
-                action={runManifestUncheckedFlash.bind(null, m.id)}
-                label={`เช็คที่ยังไม่เช็ค (${m.parcels.filter((p) => !p.flashFetchedAt && isFlashParcel(p)).length})`}
-              />
-            )}
-            {m.parcels.length > 0 && (
-              <SyncButton
-                action={runManifestStatusSync.bind(null, m.id)}
-                label="เช็คสถานะ Flash ทั้งหมด"
-                variant={m.parcels.some((p) => !p.flashFetchedAt && isFlashParcel(p)) ? "outline" : "default"}
               />
             )}
             {cookie && m.parcels.length > 0 && (

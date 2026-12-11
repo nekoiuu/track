@@ -2,7 +2,7 @@
 
 import { audit, requireUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
-import { revalidatePath, revalidateTag } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { sheetsConfigured } from "@/lib/sheets";
 import { updateSheetRowsFor } from "./sheets";
@@ -21,12 +21,10 @@ import { totalWeight } from "@/lib/products";
 import { createManualManifest, expandManifestCode, isFullManifestNo, linkPendingPickupManifests, orphanManifestWhere } from "@/lib/manifests";
 import { fetchManifestTrackings, fetchParcelOrderLog, syncManifestStatuses, syncManifests } from "@/lib/bigseller";
 import { flashWebCooldown, refreshFlashStatuses } from "@/lib/flash";
-import type { FlashTone } from "@/lib/flash-state";
-import { FLASH_ROUND, bigSellerRound, pickupFlashRound, roundWaitMs, type FlashRoundState } from "@/lib/pickup-rounds";
-import { TRACK_COUNTS_TAG, TRACK_TABS, shippedSets, tabWhere, type TrackTab } from "@/lib/tracking";
-import { requirePickupAccess, visiblePickupIds } from "@/lib/pickup-access";
+import { cageParcels, isFlashParcel, pickedUp } from "@/lib/flash-state";
+import { BS_CANCELLED_STATES } from "@/lib/tracking";
+import { requirePickupAccess } from "@/lib/pickup-access";
 import { ParcelStatus } from "@/generated/prisma/enums";
-import type { Prisma } from "@/generated/prisma/client";
 import type { FormState } from "./pickups";
 
 export type SyncState = { ok: boolean; message: string; errorKind?: string } | undefined;
@@ -91,16 +89,6 @@ export async function editParcels(ids: string[], rawStatus: string, rawNote: str
   return { ok: `เปลี่ยนสถานะ ${r.count} ชิ้นแล้ว` };
 }
 
-/** เช็ค Flash เฉพาะที่ติ๊กเลือก — หน้าเว็บแบ่งส่งทีละ 100 */
-export async function runParcelsFlash(ids: string[]): Promise<SyncState> {
-  const user = await requireUser();
-  const r = await refreshFlashStatuses({ parcelIds: ids.slice(0, 100) }, { force: true });
-  syncSheets(r);
-  audit(user, "tracking.flash", "parcel", null, `เลือก ${ids.length} ชิ้น · ${r.message}`);
-  revalidatePath("/", "layout");
-  return { ok: r.ok, message: r.message };
-}
-
 export async function runManifestSync(): Promise<SyncState> {
   const user = await requireUser();
   const res = await syncManifests({ fresh: true });
@@ -128,53 +116,6 @@ export async function runParcelOrderLog(parcelId: string): Promise<SyncState> {
   return { ok: r.ok, message: r.message };
 }
 
-/** สถานะพัสดุ = ถามเว็บ Flash อย่างเดียว (ไม่ยิง BigSeller) */
-async function refreshStatuses(manifestIds: string[], force = true, uncheckedOnly = false) {
-  const flash = await refreshFlashStatuses({ manifestIds }, { force, uncheckedOnly });
-  syncSheets(flash);
-  // เฉพาะที่ยังไม่เช็ค แต่ไม่เหลือแล้ว → บอกให้ชัด
-  if (uncheckedOnly && !flash.count) return { ok: true, message: "เช็คครบทุกชิ้นแล้ว — ไม่มีชิ้นที่ยังไม่เคยเช็ค" };
-  return { ok: flash.ok, message: flash.message };
-}
-
-/** ปุ่ม "เช็คเฉพาะที่ยังไม่เช็ค" ในหน้าใบนำจ่าย — ไม่ถามชิ้นที่เคยเช็คแล้ว (เร็วกว่าเช็คทั้งใบ) */
-export async function runManifestUncheckedFlash(manifestId: string): Promise<SyncState> {
-  const user = await requireUser();
-  const r = await refreshStatuses([manifestId], false, true);
-  audit(user, "manifest.statuses", "manifest", manifestId, `เฉพาะที่ยังไม่เช็ค · ${r.message}`);
-  revalidatePath("/", "layout");
-  return r;
-}
-
-/** ปุ่มเดียวกันในหน้ารอบรถ */
-export async function runPickupUncheckedFlash(pickupId: string): Promise<SyncState> {
-  const user = await requirePickupAccess(pickupId);
-  const pms = await db.pickupManifest.findMany({ where: { pickupId, manifestId: { not: null } }, select: { manifestId: true } });
-  const r = await refreshStatuses([...new Set(pms.map((pm) => pm.manifestId!))], false, true);
-  audit(user, "manifest.statuses", "pickup", pickupId, `เฉพาะที่ยังไม่เช็ค · ${r.message}`);
-  revalidatePath("/", "layout");
-  return r;
-}
-
-/** ปุ่ม "เช็คสถานะ Flash" ในหน้าใบนำจ่าย — ทุกชิ้นในใบพร้อมกัน */
-export async function runManifestStatusSync(manifestId: string): Promise<SyncState> {
-  const user = await requireUser();
-  const r = await refreshStatuses([manifestId]);
-  audit(user, "manifest.statuses", "manifest", manifestId, r.message);
-  revalidatePath("/", "layout");
-  return r;
-}
-
-/** ปุ่มเดียวกันในหน้ารอบรถ — ทุกใบที่รถคันนี้รับไป */
-export async function runPickupStatusSync(pickupId: string): Promise<SyncState> {
-  const user = await requirePickupAccess(pickupId);
-  const pms = await db.pickupManifest.findMany({ where: { pickupId, manifestId: { not: null } }, select: { manifestId: true } });
-  const r = await refreshStatuses([...new Set(pms.map((pm) => pm.manifestId!))]);
-  audit(user, "manifest.statuses", "pickup", pickupId, r.message);
-  revalidatePath("/", "layout");
-  return r;
-}
-
 /** ปุ่มเช็คกรงรอ BigSeller นานสุดเท่านี้ — เกินแล้วตอบเจ้าหน้าที่ก่อน ดึงต่อเบื้องหลัง */
 const CAGE_CHECK_MAX_MS = 15_000;
 /** ถาม Flash ต่อครั้งไม่เกินเท่านี้ (10 request · ไม่มีงานเบื้องหลังแย่งโควตาแล้ว ~500 ชิ้น/นาที เหลือพอ) */
@@ -183,7 +124,7 @@ const CAGE_FLASH_MAX = 100;
 const CAGE_FLASH_WAIT_MS = 10_000;
 
 /**
- * ปุ่มเช็ค Flash ทีละกรงในหน้ารอบรถ — เฉพาะใบที่คันนี้ยิงลงกรงนั้น (cageId null = ใบที่ไม่ได้ลงกรง)
+ * ปุ่มเช็คสถานะทีละกรงในหน้ารอบรถ — เฉพาะใบที่คันนี้ยิงลงกรงนั้น (cageId null = ใบที่ไม่ได้ลงกรง)
  * เจ้าหน้าที่ดูได้ว่ากรงไหนยังมีชิ้นที่ยังไม่รับ
  */
 export async function runCageFlash(pickupId: string, cageId: string | null, uncheckedOnly = false): Promise<SyncState> {
@@ -192,49 +133,50 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
   if (!pms.length) return { ok: true, message: "กรงนี้ยังไม่มีใบนำจ่าย" };
   const manifestIds = [...new Set(pms.map((pm) => pm.manifestId!))];
 
-  // BigSeller เป็นหลัก ("จัดส่งแล้ว" = รถรับไปแล้ว) · Flash เฉพาะไม่กี่ชิ้นที่ BigSeller ยังไม่ขยับ
-  // นับเฉพาะพัสดุขนส่ง Flash ที่ไม่ได้ยกเลิก — ตรงกับตัวเลข "Flash รับ x/y" บนการ์ดกรง
-  const inCage: Prisma.ManifestParcelWhereInput = {
-    manifestId: { in: manifestIds },
-    OR: [{ shippingMethod: null }, { shippingMethod: "" }, { shippingMethod: { contains: "flash", mode: "insensitive" } }],
-    AND: [{ OR: [{ bsState: null }, { bsState: { notIn: ["canceled", "cancelled", "cancel"] } }] }],
+  // BigSeller เป็นหลัก ("จัดส่งแล้ว" = รถรับไปแล้ว) ใช้ได้ทุกขนส่ง รวม SPX
+  // Flash เฉพาะพัสดุ Flash ไม่กี่ชิ้นที่ BigSeller ยังไม่ขยับ · นับชุดเดียวกับการ์ดกรง (cageParcels)
+  const load = async () => {
+    const all = await db.manifestParcel.findMany({
+      where: { manifestId: { in: manifestIds } },
+      select: { id: true, shippingMethod: true, bsState: true, flashState: true },
+    });
+    return cageParcels(all).filter((p) => !p.bsState || !BS_CANCELLED_STATES.includes(p.bsState));
   };
-  const notYet: Prisma.ManifestParcelWhereInput = {
-    ...inCage,
-    flashState: null,
-    AND: [{ OR: [{ bsState: null }, { bsState: { notIn: ["shipped", "completed", "canceled", "cancelled", "cancel"] } }] }],
-  };
-  const pendingIds = async () => (await db.manifestParcel.findMany({ where: notYet, select: { id: true } })).map((p) => p.id);
+  let parcels = await load();
+  const notYet = () => parcels.filter((p) => !pickedUp(p));
   const within = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
 
   // ชิ้นที่ยืนยันแล้ว (Flash มีสถานะ / BigSeller จัดส่งแล้ว) เก็บไว้แล้ว ไม่ถามซ้ำ — ถามเฉพาะชิ้นที่ยังไม่ยืนยัน
-  let pending = await pendingIds();
+  let pending = notYet();
   const steps: string[] = [];
   if (pending.length) {
     // 1) BigSeller เฉพาะออเดอร์ที่ยังไม่ยืนยัน (ปกติ ~2 วิ) · ช้าผิดปกติไม่ให้ปุ่มค้าง — ดึงต่อเบื้องหลัง
-    const sync = syncManifestStatuses(manifestIds, { parcelIds: pending });
+    const sync = syncManifestStatuses(manifestIds, { parcelIds: pending.map((p) => p.id) });
     const bs = await within(sync, CAGE_CHECK_MAX_MS);
     if (!bs) after(sync.catch(() => {}));
     if (bs?.ok) {
       steps.push("BigSeller");
-      pending = await pendingIds();
+      parcels = await load();
+      pending = notYet();
     }
 
     // 2) BigSeller อัปเดตช้ากว่า Flash (Flash รับแล้วแต่ BigSeller ยังรอรับสินค้าได้หลายนาที)
     //    → ถาม Flash เฉพาะชิ้นที่ยังไม่ยืนยัน (ไม่เกิน CAGE_FLASH_MAX ชิ้น · เกินกดซ้ำได้) · Flash พักอยู่ = ข้าม
-    if (pending.length && !flashWebCooldown()) {
-      const flash = refreshFlashStatuses({ parcelIds: pending.slice(0, CAGE_FLASH_MAX) }, { force: true });
+    const askFlash = pending.filter(isFlashParcel).map((p) => p.id);
+    if (askFlash.length && !flashWebCooldown()) {
+      const flash = refreshFlashStatuses({ parcelIds: askFlash.slice(0, CAGE_FLASH_MAX) }, { force: true });
       const fr = await within(flash, CAGE_FLASH_WAIT_MS);
       if (!fr) after(flash.then(syncSheets).catch(() => {}));
       else {
         syncSheets(fr);
         steps.push("Flash");
-        pending = await pendingIds();
+        parcels = await load();
+        pending = notYet();
       }
     }
     if (!steps.length) return { ok: false, message: bs ? "เช็คไม่ได้ — ลองใหม่อีกครั้ง" : "ตอบช้า — รอสักครู่แล้วกดใหม่" };
   }
-  const total = await db.manifestParcel.count({ where: inCage });
+  const total = parcels.length;
   const left = pending.length;
   const ok = left === 0;
   const message = left ? `รับแล้ว ${total - left}/${total} · ยังไม่รับ ${left}` : `ครบ ${total}/${total} ✓`;
@@ -242,17 +184,6 @@ export async function runCageFlash(pickupId: string, cageId: string | null, unch
   audit(user, "manifest.statuses", "pickup", pickupId, `กรง ${cageId ?? "ไม่ระบุ"}${uncheckedOnly ? " · เฉพาะที่ยังไม่เช็ค" : ""} · ${steps.join("+") || "ไม่ต้องถาม"} · ${message}`);
   revalidatePath("/", "layout");
   return { ok, message };
-}
-
-/** ปุ่ม "เช็ค Flash" ในหน้าพัสดุ 1 ชิ้น */
-export async function runParcelFlash(parcelId: string): Promise<SyncState> {
-  const user = await requireUser();
-  // หน้าพัสดุทีละชิ้น — คนสั่งเอง ถามได้แม้จบแล้ว
-  const r = await refreshFlashStatuses({ parcelIds: [parcelId] }, { force: true, includeFinished: true });
-  syncSheets(r);
-  audit(user, "parcel.flash", "parcel", parcelId, r.message);
-  revalidatePath(`/parcels/${parcelId}`);
-  return { ok: r.ok, message: r.message };
 }
 
 /**
@@ -306,61 +237,4 @@ export async function runDeleteOrphanManifests() {
   audit(user, "manifest.cleanup", "manifest", null, `ลบใบที่ไม่มีรถรับ ${r.count} ใบ`);
   revalidatePath("/", "layout");
   return { ok: `ลบ ${r.count} ใบแล้ว` };
-}
-
-export type { FlashRoundState } from "@/lib/pickup-rounds";
-
-/**
- * ปุ่ม "ดึงสถานะ Flash" ในหน้ารอบรถ (ทั้งวัน) — ทีละรอบ ไม่เกิน FLASH_ROUND ชิ้น
- * หน้าเว็บเรียกซ้ำจน remaining = 0 โดยพักตาม waitMs ระหว่างรอบ (กันโดน Flash บล็อก)
- * @param before ดึงชิ้นที่ยังไม่เคยเช็ค หรือเช็คก่อนเวลานี้ (ms) · 0 = เฉพาะที่ยังไม่เคยเช็ค
- * ตัวรอบจริงอยู่ที่ lib/pickup-rounds.ts
- */
-export async function refreshPickupsFlash(pickupIds: string[], before: number, tones: FlashTone[] | null = null): Promise<FlashRoundState> {
-  const user = await requireUser();
-  const visible = await visiblePickupIds(user, pickupIds.slice(0, 100));
-  const pms = await db.pickupManifest.findMany({ where: { pickupId: { in: visible }, manifestId: { not: null } }, select: { manifestId: true } });
-  const { changedIds, ...round } = await pickupFlashRound(
-    pms.map((pm) => pm.manifestId!),
-    before,
-    tones,
-  );
-  syncSheets(changedIds);
-  return round;
-}
-
-/**
- * ปุ่ม "เช็คหน้านี้ / เช็คทุกหน้า" ในหน้าติดตามสถานะ — ทีละรอบเหมือน refreshPickupsFlash
- * @param ids ชิ้นในหน้านี้ · null = ทุกชิ้นของแท็บ + ตัวกรองนั้น (ทุกหน้า)
- * @param before เวลาที่กดปุ่ม — ถามเฉพาะชิ้นที่เช็คล่าสุดก่อนเวลานี้ ถามแล้วหลุดคิวเอง (remaining ลดจนเป็น 0)
- * ข้ามชิ้นที่จบแล้ว · Flash ครบแล้วต่อด้วย SPX / ขนส่งอื่นผ่าน BigSeller (bigSellerRound)
- */
-export async function refreshTrackingFlash(
-  filter: { tab: TrackTab; rangeDays: number; staleDays: number },
-  ids: string[] | null,
-  before: number,
-): Promise<FlashRoundState> {
-  await requireUser();
-  const tab = TRACK_TABS.some((t) => t.key === filter.tab) ? filter.tab : "all";
-  const scope = ids ? { id: { in: ids.slice(0, 500) } } : tabWhere(tab, filter, await shippedSets(filter.rangeDays, filter.staleDays));
-  const where: Prisma.ManifestParcelWhereInput = {
-    AND: [
-      scope,
-      // isFlashParcel — ไม่รู้ขนส่ง (null / ว่าง) นับเป็น Flash
-      { OR: [{ shippingMethod: null }, { shippingMethod: "" }, { shippingMethod: { contains: "flash", mode: "insensitive" } }] },
-      { OR: [{ flashState: null }, { flashState: { notIn: [5, 7, 9] } }] },
-      { status: { notIn: ["DELIVERED", "RETURNED"] } },
-      { OR: [{ flashFetchedAt: null }, { flashFetchedAt: { lt: new Date(before) } }] },
-    ],
-  };
-  const batch = await db.manifestParcel.findMany({ where, orderBy: { flashFetchedAt: { sort: "asc", nulls: "first" } }, take: FLASH_ROUND, select: { id: true } });
-  // Flash ครบแล้ว → SPX / ขนส่งอื่น ถาม BigSeller ต่อ (ปุ่มเดียวกัน)
-  if (!batch.length) return bigSellerRound(scope, before);
-
-  const r = await refreshFlashStatuses({ parcelIds: batch.map((p) => p.id) }, { force: true });
-  syncSheets(r);
-  // ตัวเลขบนแท็บ (แคช 2 นาที) นับใหม่รอบถัดไป
-  if (r.count) revalidateTag(TRACK_COUNTS_TAG, "max");
-  const remaining = await db.manifestParcel.count({ where });
-  return { ok: r.ok, message: r.message, checked: r.count, remaining, waitMs: roundWaitMs(r.errors) };
 }

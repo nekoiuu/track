@@ -34,6 +34,18 @@ export const FLASH_PILL: Record<FlashTone, string> = {
 /** ขนส่ง Flash (หรือยังไม่รู้ขนส่ง — ลองถามได้ Flash ตอบไม่พบเฉย ๆ) */
 export const isFlashParcel = (p: { shippingMethod?: string | null }) => !p.shippingMethod || /flash/i.test(p.shippingMethod);
 
+/** SPX ทั้งกรง (Shopee) — ไม่รวม "Instant / Express Delivery" ที่เป็นงานด่วน ไม่ได้อยู่ในกรง */
+export const isSpxParcel = (p: { shippingMethod?: string | null }) => /^spx/i.test(p.shippingMethod ?? "");
+
+/** ของที่อยู่ในกรงจริง — Flash / SPX · ขนส่งอื่นที่สแกนปนมาในใบไม่ได้อยู่ในกรง */
+export const isCageParcel = (p: { shippingMethod?: string | null }) => isFlashParcel(p) || isSpxParcel(p);
+
+/** ชิ้นที่ต้องเช็คของกรง — ปกติ Flash / SPX · กรงที่ไม่มีทั้งสอง (เช่น J&T ล้วน) นับทุกชิ้น */
+export function cageParcels<T extends { shippingMethod?: string | null }>(parcels: T[]): T[] {
+  const main = parcels.filter(isCageParcel);
+  return main.length ? main : parcels;
+}
+
 /**
  * BigSeller บอกว่า "จัดส่งแล้ว" = ขนส่งรับไปแล้ว — ใช้ยืนยันแทน Flash ได้ตอน Flash บล็อก (ถามบ่อยเกินไป)
  * เช็คจากข้อมูลจริง (2 ธ.ค. 2026): จัดส่งแล้ว 11,455 ชิ้น มีสถานะใน Flash ครบทุกชิ้น

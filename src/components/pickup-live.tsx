@@ -375,23 +375,23 @@ function CancelledInCage({ items }: { items: { trackingNo: string; orderNo: stri
   );
 }
 
-/** สรุป Flash สั้น ๆ ใต้ชื่อกรง */
+/** สรุปว่ารถรับครบไหม สั้น ๆ ใต้ชื่อกรง */
 function FlashLine({ f }: { f: NonNullable<CageInfo["flash"]> }) {
   const all = !f.unchecked && !f.missing.length && f.received === f.total;
   return (
     <p className="mt-0.5 flex flex-wrap gap-x-2 text-xs">
       <span className={all ? "font-medium text-teal-deep" : "text-body"}>
-        Flash รับ {f.received}/{f.total}
+        รับแล้ว {f.received}/{f.total}
         {all && " ✓ ครบ"}
       </span>
       {f.missing.length > 0 && <span className="font-semibold text-error-deep">ขาด {f.missing.length}</span>}
-      {f.unchecked > 0 && <span className="text-mute">ยังไม่เช็ค {f.unchecked}</span>}
+      {f.unchecked > 0 && <span className="text-mute">ยังไม่ยืนยัน {f.unchecked}</span>}
     </p>
   );
 }
 
 /**
- * ปุ่มเช็คสถานะของกรงนี้ — BigSeller เป็นหลัก · Flash เฉพาะไม่กี่ชิ้นที่ BigSeller ยังไม่ขยับ (runCageFlash)
+ * ปุ่มเช็คสถานะของกรงนี้ — BigSeller เป็นหลัก · Flash เฉพาะไม่กี่ชิ้นที่ BigSeller ยังไม่ขยับ · SPX ใช้ BigSeller อย่างเดียว (runCageFlash)
  * ปุ่มเดียว นิ้วโป้งกดได้ง่ายบนมือถือ
  */
 function CageFlashButton({ pickupId, cageId, unchecked }: { pickupId: string; cageId: string; unchecked: number }) {

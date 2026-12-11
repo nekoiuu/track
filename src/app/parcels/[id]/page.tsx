@@ -5,7 +5,7 @@ import { ScanLineIcon } from "lucide-react";
 import { db } from "@/lib/db";
 import { fmtDateTime } from "@/lib/format";
 import { fetchParcelOrderLog, hasCookie, type OrderLogEntry } from "@/lib/bigseller";
-import { runParcelFlash, runParcelOrderLog, updateParcelStatus } from "@/app/actions/manifests";
+import { runParcelOrderLog, updateParcelStatus } from "@/app/actions/manifests";
 import { flashRoutesFor, type FlashRoute } from "@/lib/flash";
 import type { ParcelStatus } from "@/generated/prisma/enums";
 import { FLASH_PILL, flashLabel, flashTone, isFlashParcel } from "@/lib/flash-state";
@@ -285,7 +285,7 @@ async function FlashSection({ parcelId, cached }: { parcelId: string; cached: Fl
 
   return (
     <section>
-      <SectionTitle aside={<SyncButton action={runParcelFlash.bind(null, parcelId)} label="เช็ค Flash อีกครั้ง" variant="outline" />}>สถานะ Flash</SectionTitle>
+      <SectionTitle>สถานะ Flash</SectionTitle>
       <Panel className="p-6">
         <div className="mb-5 flex flex-wrap items-center gap-3">
           <span className={`inline-flex rounded-full px-3 py-1 text-sm font-semibold ${FLASH_PILL[flashTone(p.flashState)]}`}>{label ?? "ยังไม่ได้เช็ค"}</span>
